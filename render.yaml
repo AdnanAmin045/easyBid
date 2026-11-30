@@ -1,4 +1,4 @@
-# Render Blueprint: API + polling worker. Redis is Upstash, the database is Supabase, the dashboard is on Vercel.
+# Render Blueprint: API + polling worker. Redis is Upstash, the database is Supabase, the dashboard is on Netlify.
 services:
   - type: web
     name: easybid-api

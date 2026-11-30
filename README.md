@@ -20,7 +20,7 @@ The Jobs service lives in `backend/app/jobs/` with its own tables (`job_*`), API
 | `backend/` worker | arq | Render (background worker) |
 | Redis | queue for the worker | Upstash |
 | Database | PostgreSQL via SQLAlchemy ORM + Alembic migrations | Supabase |
-| `frontend/` dashboard | Next.js | Vercel |
+| `frontend/` dashboard | Next.js | Netlify |
 
 ## Run locally
 
@@ -84,17 +84,25 @@ If you ran EasyBid on the old local SQLite file, copy that data across once: `py
 
 1. Push this repository to GitHub.
 2. Render > New > Blueprint, pick the repository. `render.yaml` creates the API and the worker.
-3. Fill in the environment variables it asks for. `CORS_ORIGINS` is your Vercel URL, for example `https://easybid.vercel.app`.
+3. Fill in the environment variables it asks for. `CORS_ORIGINS` is your Netlify URL, for example `https://easybid.netlify.app`.
 
 `REDIS_URL` on the worker is your Upstash URL: Upstash console > your database > Connect > TCP, the one that starts with `rediss://`. Upstash bills per command; the worker polls every 5 seconds to keep that low.
 
 To run a single service instead of two, create only the web service and leave `EMBEDDED_SCHEDULER` unset (it defaults to true): the polling loop runs inside the web process and Redis is not used at all. The blueprint sets it to false on the API because its worker does the polling; if the worker stops reporting in for three minutes, the web process takes over. The dashboard shows a warning whenever no scheduler has reported in for three minutes. A free web service spins down after 15 minutes without requests, which would stop polling; the API requests its own `/api/health` every 5 minutes (using the `RENDER_EXTERNAL_URL` Render provides) to stay up. A free instance running all month uses about 744 of the 750 free instance hours, so a paid instance is the dependable choice.
 
-### 3. Vercel (frontend)
+### 3. Netlify (frontend)
 
-1. New Project > import the repository > Root Directory: `frontend`.
-2. Environment variable `NEXT_PUBLIC_API_URL` = your Render API URL, for example `https://easybid-api.onrender.com`.
-3. Deploy, then make sure the final Vercel URL is in `CORS_ORIGINS` on Render.
+1. Add new site > import the repository. Base directory: `frontend` (build settings come from `frontend/netlify.toml`).
+2. Environment variable `NEXT_PUBLIC_API_URL` = your Render API URL, for example `https://easybid-api.onrender.com`. It is baked in at build time, so redeploy after changing it.
+3. Deploy, then make sure the final Netlify URL is in `CORS_ORIGINS` on Render.
+
+### CI / CD (GitHub Actions)
+
+- `.github/workflows/ci.yml` runs on every pull request and push to `main`: backend tests, backend Docker build, and frontend lint, typecheck and build.
+- `.github/workflows/cd.yml` runs after CI succeeds on `main`. Each deploy step is skipped until its secret is set:
+  - Secrets `RENDER_DEPLOY_HOOK_API` and `RENDER_DEPLOY_HOOK_WORKER` (Render > service > Settings > Deploy Hook). Turn Render's own auto-deploy off so only green builds ship.
+  - Secrets `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`, and variable `NEXT_PUBLIC_API_URL`. Turn Netlify's auto-publish off (or unlink the repo) to avoid double deploys.
+  - Optional variable `API_HEALTH_URL` (for example `https://easybid-api.onrender.com/api/health`) makes the backend job wait until the API is healthy.
 
 ## Jobs service
 

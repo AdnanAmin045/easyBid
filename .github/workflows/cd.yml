@@ -1,0 +1,72 @@
+name: CD
+
+# Runs only after CI succeeded on main. Each deploy step is skipped (not failed) until its secret is set.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Deploy backend (Render)
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      RENDER_DEPLOY_HOOK_API: ${{ secrets.RENDER_DEPLOY_HOOK_API }}
+      RENDER_DEPLOY_HOOK_WORKER: ${{ secrets.RENDER_DEPLOY_HOOK_WORKER }}
+      API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+    steps:
+      - name: Trigger Render deploys
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_API" ]; then echo "RENDER_DEPLOY_HOOK_API not set, skipping"; exit 0; fi
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_API"
+          if [ -n "$RENDER_DEPLOY_HOOK_WORKER" ]; then curl -fsS -X POST "$RENDER_DEPLOY_HOOK_WORKER"; fi
+      - name: Wait for API health
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_API" ] || [ -z "$API_HEALTH_URL" ]; then exit 0; fi
+          for i in $(seq 1 30); do
+            if curl -fsS "$API_HEALTH_URL" >/dev/null; then echo "API healthy"; exit 0; fi
+            sleep 20
+          done
+          echo "API did not become healthy in time"; exit 1
+
+  frontend:
+    name: Deploy frontend (Netlify)
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+      NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+      NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
+      - uses: pnpm/action-setup@v4
+        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
+        with:
+          version: 12
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build and deploy to production
+        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm dlx netlify-cli@latest deploy --build --prod --site "$NETLIFY_SITE_ID"
+      - name: Skipped
+        if: env.NETLIFY_AUTH_TOKEN == '' || env.NETLIFY_SITE_ID == ''
+        run: echo "NETLIFY_AUTH_TOKEN / NETLIFY_SITE_ID not set, skipping"
