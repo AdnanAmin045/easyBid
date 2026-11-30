@@ -625,6 +625,70 @@ export interface OutreachSettings {
   default_ramp_up: boolean;
   default_first_followup_days: number;
   default_next_followup_days: number;
+  reply_mode: ReplyMode;
+  reply_instructions: string;
+  reply_daily_limit: number;
+  reply_max_auto_per_person: number;
+  reply_delay_minutes: number;
+}
+
+export type ReplyMode = "off" | "draft" | "auto_safe";
+
+export type ReplyStatus =
+  | "new"
+  | "drafted"
+  | "needs_human"
+  | "closed"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "answered"
+  | "dismissed";
+
+/** A message somebody wrote back to a campaign email, with the answer the assistant prepared. */
+export interface OutreachReply {
+  id: number;
+  recipient_id: number;
+  campaign_id: number;
+  campaign_name: string;
+  email: string;
+  recipient_name: string;
+  company: string;
+  from_email: string;
+  subject: string;
+  body: string;
+  received_at: string;
+  status: ReplyStatus;
+  intent: string;
+  reason: string;
+  confidence: number;
+  draft_subject: string;
+  draft_body: string;
+  auto_safe: boolean;
+  auto: boolean;
+  error: string | null;
+  send_after: string | null;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export interface ReplyTurn {
+  who: "them" | "you";
+  at: string | null;
+  subject: string;
+  text: string;
+}
+
+export interface OutreachReplyDetail extends OutreachReply {
+  history: ReplyTurn[];
+}
+
+export interface ReplySummary {
+  waiting: number;
+  drafted: number;
+  needs_human: number;
+  failed: number;
+  sent_24h: number;
 }
 
 export interface Suppression {
@@ -642,6 +706,7 @@ export interface OutreachOverview {
   campaigns: Partial<Record<CampaignStatus, number>>;
   recipients: Partial<Record<RecipientStatus, number>>;
   suppressed: number;
+  replies_waiting: number;
   recent: CampaignListItem[];
 }
 

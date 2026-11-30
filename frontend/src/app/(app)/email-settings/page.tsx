@@ -482,6 +482,40 @@ function OutreachSection({ initial }: { initial: OutreachSettings }) {
           </Field>
         </div>
       </Card>
+      <Card title="Reply assistant">
+        <p className="mb-4 text-sm text-stone-500">
+          Reads what people answer to a campaign and writes the reply from the whole conversation: your first email, follow-ups and everything said since. People who ask to stop are never answered and are added to Do not contact. Replies appear under Outreach, Replies.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Mode" hint="Draft: it writes, you press Send. Automatic: it also sends the plainly safe ones. Prices, complaints and anything unclear always wait for you.">
+            <Select value={s.reply_mode} onChange={(e) => update({ reply_mode: e.target.value as OutreachSettings["reply_mode"] })}>
+              <option value="off">Off</option>
+              <option value="draft">Write drafts, I send them</option>
+              <option value="auto_safe">Also send the safe ones by itself</option>
+            </Select>
+          </Field>
+          <Field label="Wait before an automatic reply (minutes)" hint="So it does not answer within seconds. 0 to 1440.">
+            {num("reply_delay_minutes", { min: 0, max: 1440 })}
+          </Field>
+          <Field label="Automatic replies per 24 hours" hint="1 to 200">
+            {num("reply_daily_limit", { min: 1, max: 200 })}
+          </Field>
+          <Field label="Automatic replies per person" hint="After this many it leaves the person to you. 1 to 5.">
+            {num("reply_max_auto_per_person", { min: 1, max: 5 })}
+          </Field>
+          <div className="sm:col-span-2">
+            <Field
+              label="What the assistant may tell people"
+              hint="Facts that are not in your Jobs profile: when you are free, a calendar link, how you work. It never invents prices, dates or links, and a link or number it was not given always waits for your approval."
+            >
+              <Textarea rows={5} maxLength={3000} value={s.reply_instructions} onChange={(e) => update({ reply_instructions: e.target.value })} />
+            </Field>
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-stone-500">
+          With Titan or another non-Gmail mailbox the assistant can only see its inbox, so an answer you wrote yourself from another app is not noticed: check the draft before sending.
+        </p>
+      </Card>
       <Card title="Follow-ups written in your sheet">
         <p className="mb-4 text-sm text-stone-500">
           Add the columns <b>Follow up 1</b> and <b>Follow up 2</b> to your list to write each person their own follow-ups. Set here when they go out: counted from the first email, then from the first follow-up. Anyone who replies or bounces is left alone. New campaigns copy these, and can change them under Follow-ups.

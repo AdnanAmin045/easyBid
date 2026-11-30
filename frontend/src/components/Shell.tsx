@@ -49,6 +49,7 @@ const MODULES: Module[] = [
       { href: "/outreach", label: "Overview" },
       { href: "/outreach/campaigns/new", label: "New campaign" },
       { href: "/outreach/campaigns", label: "Campaigns" },
+      { href: "/outreach/replies", label: "Replies" },
       { href: "/outreach/templates", label: "Templates" },
       { href: "/outreach/suppressions", label: "Do not contact" },
     ],

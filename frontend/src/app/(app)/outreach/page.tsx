@@ -33,6 +33,15 @@ export default function OutreachOverviewPage() {
         </Notice>
       )}
 
+      {data.replies_waiting > 0 && (
+        <Notice tone="amber">
+          {data.replies_waiting} {data.replies_waiting === 1 ? "reply is" : "replies are"} waiting for you.{" "}
+          <Link href="/outreach/replies" className="font-medium underline">
+            Open Replies
+          </Link>
+        </Notice>
+      )}
+
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Sent in 24 hours" value={`${data.sent_24h} / ${data.daily_limit}`} accent hint="Job applications count too" />
         <Stat label="Running campaigns" value={data.campaigns.running ?? 0} hint={`${data.campaigns.paused ?? 0} paused`} />
