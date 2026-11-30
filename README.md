@@ -99,10 +99,8 @@ To run a single service instead of two, create only the web service and leave `E
 ### CI / CD (GitHub Actions)
 
 - `.github/workflows/ci.yml` runs on every pull request and push to `main`: backend tests, backend Docker build, and frontend lint, typecheck and build.
-- `.github/workflows/cd.yml` runs after CI succeeds on `main`. Each deploy step is skipped until its secret is set:
-  - Secrets `RENDER_DEPLOY_HOOK_API` and `RENDER_DEPLOY_HOOK_WORKER` (Render > service > Settings > Deploy Hook). Turn Render's own auto-deploy off so only green builds ship.
-  - Secrets `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`, and variable `NEXT_PUBLIC_API_URL`. Turn Netlify's auto-publish off (or unlink the repo) to avoid double deploys.
-  - Optional variable `API_HEALTH_URL` (for example `https://easybid-api.onrender.com/api/health`) makes the backend job wait until the API is healthy.
+- `.github/workflows/cd.yml` runs after CI succeeds on `main` and triggers the Render deploy hooks (secrets `RENDER_DEPLOY_HOOK_API`, `RENDER_DEPLOY_HOOK_WORKER`; optional variable `API_HEALTH_URL` such as `https://easybid-api.onrender.com/api/health` to wait for a healthy API). Skipped until the secret is set. If you use it, turn Render's own auto-deploy off.
+- The frontend needs no GitHub secrets: Netlify deploys it from Git on every push and only needs `NEXT_PUBLIC_API_URL`. Make the CI checks required in GitHub branch protection so a failing build is not merged.
 
 ## Jobs service
 

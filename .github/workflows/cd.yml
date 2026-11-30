@@ -1,6 +1,7 @@
 name: CD
 
-# Runs only after CI succeeded on main. Each deploy step is skipped (not failed) until its secret is set.
+# Backend deploy gate: runs only after CI succeeded on main. Skipped until the Render hook secret is set.
+# The frontend is deployed by Netlify's own Git integration (only needs NEXT_PUBLIC_API_URL in Netlify).
 on:
   workflow_run:
     workflows: [CI]
@@ -38,35 +39,3 @@ jobs:
             sleep 20
           done
           echo "API did not become healthy in time"; exit 1
-
-  frontend:
-    name: Deploy frontend (Netlify)
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
-    env:
-      NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-      NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
-      NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
-    steps:
-      - uses: actions/checkout@v4
-        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
-      - uses: pnpm/action-setup@v4
-        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
-        with:
-          version: 12
-          package_json_file: frontend/package.json
-      - uses: actions/setup-node@v4
-        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Build and deploy to production
-        if: env.NETLIFY_AUTH_TOKEN != '' && env.NETLIFY_SITE_ID != ''
-        working-directory: frontend
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm dlx netlify-cli@latest deploy --build --prod --site "$NETLIFY_SITE_ID"
-      - name: Skipped
-        if: env.NETLIFY_AUTH_TOKEN == '' || env.NETLIFY_SITE_ID == ''
-        run: echo "NETLIFY_AUTH_TOKEN / NETLIFY_SITE_ID not set, skipping"
