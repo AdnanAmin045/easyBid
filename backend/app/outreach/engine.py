@@ -913,4 +913,11 @@ async def tick(js, now: datetime | None = None) -> int:
             busy.add(accounts.root_id(account))
     await generate_ahead(js, now)
     await check_replies(js, now)
+    try:
+        # Imported here because the reply assistant builds on this module.
+        from app.outreach import replies
+
+        await replies.tick(js, now)
+    except Exception:  # whatever goes wrong there, the sender above keeps working
+        logger.exception("The reply assistant failed")
     return sent

@@ -36,6 +36,18 @@ class OutreachSettings(BaseModel):
     default_first_followup_days: int = Field(3, ge=1, le=60)
     default_next_followup_days: int = Field(4, ge=1, le=60)
 
+    # The reply assistant: reads what people answer to a campaign and writes the reply from the whole conversation.
+    # off: does nothing. draft: writes a reply and waits for you to send it. auto_safe: also sends the plainly safe
+    # ones by itself (interest, simple questions, a call request); prices, complaints and anything unclear still wait for you.
+    reply_mode: Literal["off", "draft", "auto_safe"] = "off"
+    # Facts the assistant may use that are not in your profile: when you are free, a calendar link, how you work.
+    reply_instructions: str = Field("", max_length=3000)
+    # Replies sent without approval, per 24 hours, and at most this many to the same person.
+    reply_daily_limit: int = Field(20, ge=1, le=200)
+    reply_max_auto_per_person: int = Field(2, ge=1, le=5)
+    # An automatic reply waits this long after the message arrived, so it does not answer in seconds.
+    reply_delay_minutes: int = Field(10, ge=0, le=1440)
+
     @field_validator("default_timezone")
     @classmethod
     def known_timezone(cls, value: str) -> str:
@@ -319,3 +331,60 @@ class SuppressionOut(BaseModel):
     email: str
     reason: str
     created_at: datetime
+
+
+class ReplyOut(BaseModel):
+    """A message somebody wrote back to a campaign email, with the answer the assistant prepared."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    recipient_id: int
+    campaign_id: int
+    campaign_name: str
+    email: str
+    recipient_name: str
+    company: str
+    from_email: str
+    subject: str
+    body: str
+    received_at: datetime
+    status: str
+    intent: str
+    reason: str
+    confidence: int
+    draft_subject: str
+    draft_body: str
+    auto_safe: bool
+    auto: bool
+    error: str | None
+    send_after: datetime | None
+    sent_at: datetime | None
+    created_at: datetime
+
+
+class TurnOut(BaseModel):
+    who: Literal["them", "you"]
+    at: datetime | None
+    subject: str
+    text: str
+
+
+class ReplyDetail(ReplyOut):
+    # The conversation before this message: your first email, follow-ups and everything said since.
+    history: list[TurnOut] = []
+
+
+class ReplyPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    draft_subject: str | None = Field(None, max_length=500)
+    draft_body: str | None = Field(None, max_length=5000)
+
+
+class ReplySummary(BaseModel):
+    waiting: int  # needs a decision or a click from you
+    drafted: int
+    needs_human: int
+    failed: int
+    sent_24h: int

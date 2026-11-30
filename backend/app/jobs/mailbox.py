@@ -13,12 +13,13 @@ import socket
 import ssl
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from email import message_from_bytes
+from email import message_from_bytes, policy
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 from app.config import get_env
 from app.jobs import gmail as gmail_lib
-from app.jobs.gmail import GmailError
+from app.jobs.gmail import GmailError, Incoming, html_to_text, is_automatic
 from app.jobs.models import GmailAccount
 
 TIMEOUT = 30
@@ -39,6 +40,12 @@ class Mailbox:
         """Whether `address` wrote to this mailbox after `since`, in any conversation (automatic mail does not count)."""
         raise NotImplementedError
 
+    async def incoming(self, thread_id: str, address: str, since: datetime) -> list[Incoming]:
+        """The messages of a conversation with their text, oldest first: what `address` wrote in it or after `since`.
+
+        Gmail also returns what the account itself wrote in the thread. Other mailboxes only show their inbox."""
+        raise NotImplementedError
+
 
 class GmailMailbox(Mailbox):
     def __init__(self, client: gmail_lib.GmailClient, refresh_token: str):
@@ -52,6 +59,9 @@ class GmailMailbox(Mailbox):
 
     async def answered_by(self, address, since):
         return await self.client.answered_by(self.refresh, address, since)
+
+    async def incoming(self, thread_id, address, since):
+        return await self.client.incoming(self.refresh, thread_id, address, since)
 
 
 @dataclass
@@ -134,6 +144,31 @@ def _headers(raw: bytes) -> dict[str, str]:
     return {k.lower(): str(v) for k, v in parsed.items()}
 
 
+def _incoming_from_imap(uid: str, part: tuple, thread_id: str) -> Incoming:
+    """An IMAP FETCH answer (INTERNALDATE and the message itself) as an Incoming."""
+    stamp = imaplib.Internaldate2tuple(part[0])
+    arrived = datetime(*stamp[:6], tzinfo=timezone.utc) if stamp else datetime.now(timezone.utc)
+    parsed = message_from_bytes(part[1], policy=policy.default)
+    headers = {k.lower(): str(v) for k, v in parsed.items()}
+    body = ""
+    chosen = parsed.get_body(preferencelist=("plain", "html"))
+    if chosen is not None:
+        content = chosen.get_content()
+        body = html_to_text(content) if chosen.get_content_subtype() == "html" else content.strip()
+    subject = " ".join(headers.get("subject", "").split())
+    return Incoming(
+        id=f"imap-{uid}",
+        thread_id=thread_id,
+        rfc_id=headers.get("message-id", "").strip(),
+        references=" ".join(headers.get("references", "").split()),
+        sender=parseaddr(headers.get("from", ""))[1].lower(),
+        subject=subject,
+        date=arrived,
+        body=body,
+        auto=is_automatic(headers, subject),
+    )
+
+
 class SmtpMailbox(Mailbox):
     def __init__(self, driver: SmtpDriver, settings: SmtpSettings):
         self.driver, self.s = driver, settings
@@ -208,6 +243,50 @@ class SmtpMailbox(Mailbox):
                 conn.logout()
             except Exception:
                 pass
+
+    def _read(self, *criteria: str, since: datetime | None = None, thread_id: str = "") -> list[Incoming]:
+        """The newest inbox messages matching the IMAP criteria, with their text."""
+        try:
+            conn = self.driver.imap(self.s)
+        except (OSError, imaplib.IMAP4.error) as e:
+            raise GmailError(f"Could not read the inbox of {self.s.user}: {e!r}") from e
+        try:
+            conn.select("INBOX", readonly=True)
+            kind, data = conn.uid("SEARCH", None, *criteria)
+            if kind != "OK" or not data or not data[0]:
+                return []
+            found = []
+            for uid in data[0].split()[-20:]:
+                kind, parts = conn.uid("FETCH", uid, "(INTERNALDATE BODY.PEEK[]<0.300000>)")
+                if kind != "OK":
+                    continue
+                for part in parts:
+                    if not isinstance(part, tuple):
+                        continue
+                    try:
+                        found.append(_incoming_from_imap(uid.decode(), part, thread_id))
+                    except Exception:  # one unreadable message must not hide the others
+                        continue
+            return [m for m in found if since is None or m.date >= since]
+        except imaplib.IMAP4.error as e:
+            raise GmailError(f"Could not search the inbox of {self.s.user}: {e!r}") from e
+        finally:
+            try:
+                conn.logout()
+            except Exception:
+                pass
+
+    def _incoming(self, thread_id: str, address: str, since: datetime) -> list[Incoming]:
+        quoted = '"' + thread_id.replace('"', "") + '"'
+        in_thread = self._read("OR", "HEADER", "References", quoted, "HEADER", "In-Reply-To", quoted, thread_id=thread_id)
+        by_sender = self._read("FROM", '"' + address.replace('"', "") + '"', "SINCE", _imap_date(since), since=since, thread_id=thread_id)
+        merged: dict[str, Incoming] = {}
+        for message in in_thread + by_sender:
+            merged.setdefault(message.rfc_id or message.id, message)
+        return sorted(merged.values(), key=lambda m: m.date)
+
+    async def incoming(self, thread_id, address, since):
+        return await asyncio.to_thread(self._incoming, thread_id, address, since)
 
     @staticmethod
     def _as_message(found: dict) -> dict:

@@ -21,9 +21,18 @@ from app.jobs.gmail import Attachment, GmailError
 from app.jobs.mailbox import open_mailbox
 from app.jobs.models import GmailAccount, JobResume
 from app.models import utcnow
-from app.outreach import engine, importer, render, writer
+from app.outreach import engine, importer, render, replies, writer
 from app.outreach import schemas
-from app.outreach.models import Campaign, CampaignStatus, OutreachTemplate, Recipient, RecipientStatus, Suppression
+from app.outreach.models import (
+    Campaign,
+    CampaignStatus,
+    OutreachReply,
+    OutreachTemplate,
+    Recipient,
+    RecipientStatus,
+    ReplyStatus,
+    Suppression,
+)
 from app.pagination import Page, PageParams, contains, paginate
 from app.security import require_user
 from app.services import store
@@ -122,6 +131,13 @@ async def overview(session: AsyncSession = Depends(get_session), js: JobServices
         "campaigns": campaigns,
         "recipients": recipients,
         "suppressed": await session.scalar(select(func.count()).select_from(Suppression)) or 0,
+        "replies_waiting": await session.scalar(
+            select(func.count()).select_from(OutreachReply).where(
+                OutreachReply.direction == "in",
+                OutreachReply.status.in_([ReplyStatus.DRAFTED, ReplyStatus.NEEDS_HUMAN, ReplyStatus.FAILED]),
+            )
+        )
+        or 0,
         "recent": [schemas.CampaignListItem(**schemas.CampaignBrief.model_validate(c).model_dump(), counts=await _counts(session, c.id)) for c in recent],
     }
 
@@ -935,3 +951,128 @@ async def delete_suppression(suppression_id: int, session: AsyncSession = Depend
         raise HTTPException(404, "Not found")
     await session.delete(row)
     await session.commit()
+
+
+# --- replies ----------------------------------------------------------------------
+
+REPLY_FILTERS = {
+    "open": ReplyStatus.OPEN,
+    "done": (ReplyStatus.SENT, ReplyStatus.CLOSED, ReplyStatus.ANSWERED, ReplyStatus.DISMISSED),
+}
+
+
+def _reply_error(e: replies.ReplyError) -> HTTPException:
+    return HTTPException(e.status, str(e))
+
+
+async def _reply(session: AsyncSession, reply_id: int) -> OutreachReply:
+    reply = await session.get(OutreachReply, reply_id)
+    if reply is None or reply.direction != "in":
+        raise HTTPException(404, "Reply not found")
+    return reply
+
+
+@router.get("/replies/summary", response_model=schemas.ReplySummary)
+async def replies_summary(session: AsyncSession = Depends(get_session)):
+    counts = dict(
+        (
+            await session.execute(
+                select(OutreachReply.status, func.count()).where(OutreachReply.direction == "in").group_by(OutreachReply.status)
+            )
+        ).all()
+    )
+    sent = await session.scalar(
+        select(func.count()).select_from(OutreachReply).where(
+            OutreachReply.status == ReplyStatus.SENT, OutreachReply.sent_at > utcnow() - timedelta(hours=24)
+        )
+    )
+    drafted, human, failed = (counts.get(s, 0) for s in (ReplyStatus.DRAFTED, ReplyStatus.NEEDS_HUMAN, ReplyStatus.FAILED))
+    return schemas.ReplySummary(waiting=drafted + human + failed, drafted=drafted, needs_human=human, failed=failed, sent_24h=sent or 0)
+
+
+@router.get("/replies", response_model=Page[schemas.ReplyOut])
+async def list_replies(
+    status: Literal["open", "done", "all", "new", "drafted", "needs_human", "closed", "sent", "failed", "answered", "dismissed"] = "open",
+    campaign_id: int | None = None,
+    params: PageParams = Depends(),
+    session: AsyncSession = Depends(get_session),
+):
+    query = select(OutreachReply).where(OutreachReply.direction == "in").order_by(OutreachReply.received_at.desc(), OutreachReply.id.desc())
+    if status in REPLY_FILTERS:
+        query = query.where(OutreachReply.status.in_(REPLY_FILTERS[status]))
+    elif status != "all":
+        query = query.where(OutreachReply.status == status)
+    if campaign_id is not None:
+        query = query.where(OutreachReply.campaign_id == campaign_id)
+    if params.q:
+        query = query.where(contains(params.q, OutreachReply.from_email, OutreachReply.subject, OutreachReply.body))
+    return await paginate(session, query, params)
+
+
+@router.get("/replies/{reply_id}", response_model=schemas.ReplyDetail)
+async def get_reply(reply_id: int, session: AsyncSession = Depends(get_session)):
+    reply = await _reply(session, reply_id)
+    account = await accounts.resolve(session, reply.recipient.gmail_account_id)
+    jobs = accounts.identity(await engine.jobs_settings(session), account) if account else await engine.jobs_settings(session)
+    turns = await replies.history(session, reply, jobs)
+    detail = schemas.ReplyDetail.model_validate(reply)
+    detail.history = [schemas.TurnOut(who=t.who, at=t.at, subject=t.subject, text=t.text) for t in turns]
+    return detail
+
+
+@router.patch("/replies/{reply_id}", response_model=schemas.ReplyOut)
+async def update_reply(reply_id: int, body: schemas.ReplyPatch, session: AsyncSession = Depends(get_session)):
+    reply = await _reply(session, reply_id)
+    if reply.status not in (ReplyStatus.DRAFTED, ReplyStatus.NEEDS_HUMAN, ReplyStatus.FAILED):
+        raise HTTPException(409, "This reply can no longer be edited")
+    if body.draft_subject is not None:
+        reply.draft_subject = " ".join(body.draft_subject.split())
+    if body.draft_body is not None:
+        reply.draft_body = body.draft_body.strip()
+        # Something you changed yourself is never sent without you pressing Send.
+        reply.auto_safe, reply.send_after = False, None
+    await session.commit()
+    return reply
+
+
+@router.post("/replies/{reply_id}/send", response_model=schemas.ReplyOut)
+async def send_reply(reply_id: int, js: JobServices = Depends(job_services), session: AsyncSession = Depends(get_session)):
+    await _reply(session, reply_id)
+    try:
+        return await replies.send_reply(js, reply_id)
+    except replies.ReplyError as e:
+        raise _reply_error(e) from e
+
+
+@router.post("/replies/{reply_id}/regenerate", response_model=schemas.ReplyOut)
+async def regenerate_reply(reply_id: int, js: JobServices = Depends(job_services), session: AsyncSession = Depends(get_session)):
+    await _reply(session, reply_id)
+    try:
+        reply = await replies.draft_reply(js, reply_id, force=True)
+    except replies.ReplyError as e:
+        raise _reply_error(e) from e
+    if reply is None:
+        raise HTTPException(404, "Reply not found")
+    return reply
+
+
+@router.post("/replies/{reply_id}/dismiss", response_model=schemas.ReplyOut)
+async def dismiss_reply(reply_id: int, session: AsyncSession = Depends(get_session)):
+    reply = await _reply(session, reply_id)
+    if reply.status in (ReplyStatus.SENT, ReplyStatus.SENDING):
+        raise HTTPException(409, f"This reply is {reply.status}")
+    reply.status, reply.auto_safe, reply.send_after, reply.error = ReplyStatus.DISMISSED, False, None, None
+    reply.reason = "Set aside by you"
+    await session.commit()
+    return reply
+
+
+@router.post("/replies/{reply_id}/stop", response_model=schemas.ReplyOut)
+async def stop_writing(reply_id: int, session: AsyncSession = Depends(get_session)):
+    """The person does not want more mail: nothing is sent and the address joins the do-not-contact list."""
+    reply = await _reply(session, reply_id)
+    if reply.status in (ReplyStatus.SENT, ReplyStatus.SENDING):
+        raise HTTPException(409, f"This reply is {reply.status}")
+    await replies.close_reply(session, reply, "unsubscribe", "You marked this person as do not contact")
+    await session.commit()
+    return reply

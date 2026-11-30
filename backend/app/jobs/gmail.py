@@ -5,10 +5,12 @@ The refresh token is the only secret kept; it is stored encrypted with a key der
 
 import base64
 import hashlib
+import html
+import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid
+from email.utils import formataddr, make_msgid, parseaddr
 from urllib.parse import urlencode
 
 import httpx
@@ -41,6 +43,96 @@ class Attachment:
     filename: str
     content_type: str
     data: bytes
+
+
+@dataclass
+class Incoming:
+    """One message of a conversation as read from a mailbox, whoever wrote it."""
+
+    id: str  # the mailbox's own id
+    thread_id: str
+    rfc_id: str  # its Message-ID header
+    references: str  # its References header
+    sender: str  # the address it came from, lowercase
+    subject: str
+    date: datetime
+    body: str  # plain text, quoted conversation included
+    auto: bool = False  # out-of-office and other automatic mail
+
+
+AUTO_SUBJECT = re.compile(r"^\s*(automatic reply|auto[- ]?reply|autoreply|out of office|undeliverable|delivery status)", re.I)
+
+
+def is_automatic(headers: dict[str, str], subject: str) -> bool:
+    """Whether a message was written by a machine: out-of-office replies, mailing-list and bounce mail."""
+    if headers.get("auto-submitted", "no").strip().lower() not in ("", "no"):
+        return True
+    if headers.get("precedence", "").strip().lower() in ("bulk", "junk", "auto_reply", "auto-reply"):
+        return True
+    if headers.get("x-autoreply") or headers.get("x-autorespond"):
+        return True
+    return bool(AUTO_SUBJECT.match(subject))
+
+
+def html_to_text(markup: str) -> str:
+    """Readable text from an HTML email, without the quoted conversation Gmail and Outlook put under a reply."""
+    markup = re.sub(r"(?is)<div[^>]+class=[\"']?gmail_quote.*", "", markup)
+    markup = re.sub(r"(?is)<blockquote.*?</blockquote>", "", markup)
+    markup = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", "", markup)
+    markup = re.sub(r"(?i)<br\s*/?>|</(p|div|li|tr|h[1-6])>", "\n", markup)
+    text = html.unescape(re.sub(r"<[^>]+>", "", markup))
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t\xa0]+", " ", text)).strip()
+
+
+def _gmail_text(part: dict, found: dict[str, list[str]]) -> None:
+    if part.get("filename"):
+        return  # an attachment
+    for child in part.get("parts") or []:
+        _gmail_text(child, found)
+    mime = part.get("mimeType", "")
+    data = (part.get("body") or {}).get("data")
+    if not data or mime not in ("text/plain", "text/html"):
+        return
+    charset = "utf-8"
+    for header in part.get("headers") or []:
+        if header.get("name", "").lower() == "content-type":
+            match = re.search(r"charset=\"?([\w-]+)", header.get("value", ""), re.I)
+            charset = match.group(1) if match else charset
+    try:
+        raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+        try:
+            text = raw.decode(charset, errors="replace")
+        except LookupError:
+            text = raw.decode("utf-8", errors="replace")
+    except ValueError:
+        return
+    found.setdefault(mime, []).append(text)
+
+
+def parse_gmail_message(message: dict) -> Incoming:
+    """Gmail API message (format=full) as an Incoming."""
+    payload = message.get("payload") or {}
+    headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
+    subject = headers.get("subject", "")
+    found: dict[str, list[str]] = {}
+    _gmail_text(payload, found)
+    body = "\n".join(found.get("text/plain", [])).strip() or html_to_text("\n".join(found.get("text/html", [])))
+    stamp = message.get("internalDate")
+    try:
+        date = datetime.fromtimestamp(int(stamp) / 1000, timezone.utc) if stamp else utcnow()
+    except (TypeError, ValueError, OverflowError):
+        date = utcnow()
+    return Incoming(
+        id=message.get("id", ""),
+        thread_id=message.get("threadId", ""),
+        rfc_id=headers.get("message-id", "").strip(),
+        references=headers.get("references", "").strip(),
+        sender=parseaddr(headers.get("from", ""))[1].lower(),
+        subject=subject.strip(),
+        date=date,
+        body=body,
+        auto=is_automatic(headers, subject),
+    )
 
 
 def _fernet(secret_key: str) -> Fernet:
@@ -80,6 +172,7 @@ def build_message(
     body: str,
     attachment: Attachment | None = None,
     in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> EmailMessage:
     """A plain-text email: no HTML, no tracking, the way a person writes one."""
     message = EmailMessage()
@@ -91,7 +184,7 @@ def build_message(
     if in_reply_to:
         # With the same subject and threadId on send, this keeps a follow-up in the original conversation.
         message["In-Reply-To"] = in_reply_to
-        message["References"] = in_reply_to
+        message["References"] = references or in_reply_to
     message["Message-ID"] = make_msgid(domain=sender_email.rsplit("@", 1)[-1])
     message.set_content(body)
     if attachment:
@@ -243,6 +336,27 @@ class GmailClient:
         except httpx.HTTPError as e:
             raise GmailError(f"Could not reach Google: {e!r}") from e
         return False
+
+    async def incoming(self, refresh_token: str, thread_id: str, address: str, since: datetime) -> list[Incoming]:
+        """Every message of the thread, plus anything `address` wrote since `since` in other conversations, oldest first."""
+        token = await self.access_token(refresh_token)
+        headers = {"Authorization": f"Bearer {token}"}
+        found: dict[str, dict] = {}
+        try:
+            res = await self._http.get(f"{API}/threads/{thread_id}", headers=headers, params={"format": "full"})
+            if res.status_code != 404:
+                for message in (await self._json(res)).get("messages", []):
+                    found[message["id"]] = message
+            query = f"from:{address} after:{int(since.timestamp())}"
+            res = await self._http.get(f"{API}/messages", headers=headers, params={"q": query, "maxResults": 10})
+            for item in (await self._json(res)).get("messages", []):
+                if item["id"] in found:
+                    continue
+                res = await self._http.get(f"{API}/messages/{item['id']}", headers=headers, params={"format": "full"})
+                found[item["id"]] = await self._json(res)
+        except httpx.HTTPError as e:
+            raise GmailError(f"Could not reach Google: {e!r}") from e
+        return sorted((parse_gmail_message(m) for m in found.values()), key=lambda m: m.date)
 
     async def send_as(self, refresh_token: str) -> list[dict]:
         """The addresses this Gmail may send as: [{'email', 'name', 'primary', 'verified'}]."""

@@ -114,6 +114,7 @@ class Recipient(Base):
     sent_subject: Mapped[str] = mapped_column(String(300), default="")
     rfc_id: Mapped[str] = mapped_column(String(300), default="")  # Message-ID header of the latest email
     checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # last look for a reply or bounce
+    reply_scan_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when the reply assistant reads this thread next
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
@@ -138,3 +139,77 @@ class Suppression(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True)
     reason: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class ReplyStatus:
+    NEW = "new"  # arrived, the AI has not read it yet
+    DRAFTED = "drafted"  # an answer is written and waits for approval (or for its send time in auto mode)
+    NEEDS_HUMAN = "needs_human"  # the assistant is not sure enough, or the person asked for something only you can decide
+    CLOSED = "closed"  # asked to stop, or not interested: nothing is sent and the address is never written to again
+    SENDING = "sending"  # claimed by a sender
+    SENT = "sent"
+    FAILED = "failed"
+    ANSWERED = "answered"  # you already answered it yourself
+    DISMISSED = "dismissed"  # nothing to do: old, automatic, or set aside by you
+    LOGGED = "logged"  # a message of yours from the conversation, kept so later answers know what was said
+
+    # Waiting for you or for the assistant.
+    OPEN = (NEW, DRAFTED, NEEDS_HUMAN, FAILED)
+
+
+class OutreachReply(Base):
+    """One message of a conversation after the first reply: what they wrote, and the answer being prepared."""
+
+    __tablename__ = "outreach_replies"
+    __table_args__ = (UniqueConstraint("recipient_id", "message_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    recipient_id: Mapped[int] = mapped_column(ForeignKey("outreach_recipients.id", ondelete="CASCADE"), index=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("outreach_campaigns.id", ondelete="CASCADE"), index=True)
+    direction: Mapped[str] = mapped_column(String(3), default="in")  # in: they wrote it. out: you wrote it yourself.
+    message_key: Mapped[str] = mapped_column(String(400))  # the mailbox's id for the message
+    thread_id: Mapped[str] = mapped_column(String(400), default="")
+    rfc_id: Mapped[str] = mapped_column(String(400), default="")  # its Message-ID header
+    references: Mapped[str] = mapped_column(Text, default="")
+    from_email: Mapped[str] = mapped_column(String(320), default="")
+    subject: Mapped[str] = mapped_column(String(500), default="")
+    body: Mapped[str] = mapped_column(Text, default="")  # only what was newly written, without the quoted conversation under it
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+
+    status: Mapped[str] = mapped_column(String(20), default=ReplyStatus.NEW, index=True)
+    intent: Mapped[str] = mapped_column(String(30), default="")
+    reason: Mapped[str] = mapped_column(Text, default="")  # why the assistant decided as it did
+    confidence: Mapped[int] = mapped_column(Integer, default=0)
+    draft_subject: Mapped[str] = mapped_column(String(500), default="")
+    draft_body: Mapped[str] = mapped_column(Text, default="")
+    auto_safe: Mapped[bool] = mapped_column(Boolean, default=False)  # may go out without approval when auto mode is on
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)  # it was sent without approval
+    error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)  # tries at writing the draft
+    send_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    send_after: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    sent_message_key: Mapped[str] = mapped_column(String(400), default="")
+    sent_rfc_id: Mapped[str] = mapped_column(String(400), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+    recipient: Mapped[Recipient] = relationship(lazy="selectin")
+    campaign: Mapped[Campaign] = relationship(lazy="selectin")
+
+    @property
+    def email(self) -> str:
+        return self.recipient.email
+
+    @property
+    def recipient_name(self) -> str:
+        return self.recipient.name
+
+    @property
+    def company(self) -> str:
+        return self.recipient.company
+
+    @property
+    def campaign_name(self) -> str:
+        return self.campaign.name
