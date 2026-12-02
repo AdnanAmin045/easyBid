@@ -26,6 +26,7 @@ const MODULES: Module[] = [
       { href: "/queue", label: "Approval queue" },
       { href: "/projects", label: "Projects" },
       { href: "/bids", label: "Bids" },
+      { href: "/contests", label: "Contests" },
       { href: "/prompts", label: "Prompts" },
       { href: "/profile", label: "Profile" },
       { href: "/settings", label: "Settings" },
@@ -72,7 +73,7 @@ const MODULES: Module[] = [
   },
 ];
 
-const FREELANCE_ROOTS = ["/queue", "/projects", "/bids", "/prompts", "/profile", "/settings"];
+const FREELANCE_ROOTS = ["/queue", "/projects", "/bids", "/contests", "/prompts", "/profile", "/settings"];
 
 const ICONS: Record<string, string> = {
   freelance: "M3 7h18v12H3zM8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18",

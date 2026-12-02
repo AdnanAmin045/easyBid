@@ -29,6 +29,7 @@ from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.contests import models as _contest_models  # noqa: F401  (registers the contests table)
 from app.db import build_test_engine
 from app.jobs import models as _jobs_models  # noqa: F401  (registers the Jobs tables)
 from app.linkedin import models as _linkedin_models  # noqa: F401  (registers the LinkedIn tables)

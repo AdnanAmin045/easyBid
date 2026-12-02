@@ -141,6 +141,12 @@ class FreelancerClient:
                         merged.append(p)
         return merged
 
+    async def active_contests(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        """Contests that are open for entries. Read only: there is no documented way to enter one through the API."""
+        params = {"limit": limit, "offset": offset, "full_description": "true", "job_details": "true", "upgrade_details": "true", "entry_counts": "true"}
+        result = await self._get("/contests/0.1/contests/active/", params)
+        return result.get("contests") or []
+
     async def get_bids(self, bid_ids: list[int]) -> list[dict]:
         result = await self._get("/projects/0.1/bids/", {"bids[]": bid_ids, "limit": len(bid_ids)})
         return result.get("bids") or []
