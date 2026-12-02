@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.jobs import accounts
@@ -40,6 +40,14 @@ GENERATE_PER_TICK = 2
 CHECKS_PER_TICK = 5
 MIN_SENT_FOR_BOUNCE_RATE = 10
 DEFAULT_SHEET_DAYS = [3, 4]
+AUTO_REPLY = "auto_reply"  # an outcome, not a status: only a machine answered. Follow-ups stop, nobody counts as replied.
+# Domains many unrelated senders share: an answer from "someone else at this domain" means nothing there.
+SHARED_DOMAINS = frozenset(
+    "gmail.com googlemail.com yahoo.com yahoo.co.uk ymail.com outlook.com hotmail.com live.com msn.com icloud.com me.com "
+    "aol.com proton.me protonmail.com pm.me gmx.de gmx.net gmx.com web.de t-online.de freenet.de posteo.de mailbox.org "
+    "mail.com mail.ru yandex.com yandex.ru zoho.com qq.com 163.com personio.de m.personio.de greenhouse.io lever.co "
+    "workable.com recruitee.com zendesk.com".split()
+)
 
 
 async def outreach_settings(session: AsyncSession) -> OutreachSettings:
@@ -252,15 +260,43 @@ async def replied_before(session: AsyncSession, emails: list[str], exclude_recip
     return found
 
 
-async def thread_outcome(mailbox: Mailbox, my_email: str, thread_id: str, sent_id: str | None, to: str, since: datetime) -> str | None:
-    """REPLIED or BOUNCED for a sent email: the answer may be in its thread, or in a new conversation from the same address.
+def company_domain(address: str, my_email: str) -> str:
+    """The domain of a company address, or "" for shared mail providers and the sender's own domain."""
+    domain = address.rpartition("@")[2].lower()
+    return "" if domain in SHARED_DOMAINS or domain == my_email.rpartition("@")[2].lower() else domain
 
-    Raises GmailError when the mailbox cannot be read, so callers never act on a guess.
+
+async def thread_outcome(
+    mailbox: Mailbox, my_email: str, thread_id: str, sent_id: str | None, to: str, since: datetime, company: bool = False
+) -> tuple[str | None, str]:
+    """(outcome, sender) for a sent email: REPLIED, AUTO_REPLY, BOUNCED, FAILED or None.
+
+    The answer may be in its thread, or in a new conversation from the same address, or with `company` from anyone at
+    its domain. `sender` is who wrote, when the answer was found outside the thread. Raises GmailError when the mailbox
+    cannot be read, so callers never act on a guess.
     """
     outcome = classify_thread(await mailbox.thread(thread_id), my_email, sent_id)
-    if outcome is None and await mailbox.answered_by(to, since):
-        outcome = RecipientStatus.REPLIED
-    return outcome
+    if outcome in (None, AUTO_REPLY):
+        found = await mailbox.answer_from(to, since, company_domain(to, my_email) if company else "")
+        if found and not found.auto:
+            return RecipientStatus.REPLIED, found.sender
+        if found:
+            return AUTO_REPLY, found.sender
+    return outcome, ""
+
+
+def _answered_from(recipient: Recipient, sender: str) -> str | None:
+    return f"Answered from {sender}" if sender and sender != recipient.email else None
+
+
+def _stop_for_auto_reply(session: AsyncSession, recipient: Recipient, sender: str, now: datetime) -> None:
+    """Only a machine answered: the address stays as sent, and no follow-up goes to it."""
+    if recipient.auto_reply_at is not None:
+        return
+    recipient.auto_reply_at = now
+    other = _answered_from(recipient, sender)
+    recipient.error = "Automatic reply received" + (f" from {sender}" if other else "") + ", no follow-ups"
+    store.log_event(session, "outreach_auto_reply", f"{recipient.email} sent an automatic reply, no follow-ups")
 
 
 async def is_suppressed(session: AsyncSession, email: str) -> bool:
@@ -305,8 +341,9 @@ async def finish_if_done(session: AsyncSession, campaign: Campaign, now: datetim
 
 
 def followups_due(campaign: Campaign):
-    """SQL: how many follow-ups each recipient of the campaign is due, see followup_count()."""
-    return func.greatest(len(campaign.followups or []), func.jsonb_array_length(Recipient.followup_bodies))
+    """SQL: how many follow-ups each recipient of the campaign is due, see followup_count(). None after an automatic reply."""
+    planned = func.greatest(len(campaign.followups or []), func.jsonb_array_length(Recipient.followup_bodies))
+    return case((Recipient.auto_reply_at.is_not(None), 0), else_=planned)
 
 
 async def _claim_recipient(session: AsyncSession, campaign: Campaign, now: datetime) -> Recipient | None:
@@ -442,8 +479,8 @@ async def _deliver_followup(js, session: AsyncSession, campaign: Campaign, recip
     try:
         mailbox = open_mailbox(js, account)
         # Never follow up blind: look at the conversation, and at anything else they have written, first.
-        outcome = await thread_outcome(
-            mailbox, account.email, recipient.gmail_thread_id, recipient.gmail_message_id, recipient.email, recipient.sent_at
+        outcome, sender = await thread_outcome(
+            mailbox, account.email, recipient.gmail_thread_id, recipient.gmail_message_id, recipient.email, recipient.sent_at, company=True
         )
     except GmailError as e:
         settle(f"Could not check for a reply, will try again: {e}", retry_in=timedelta(minutes=15))
@@ -455,8 +492,13 @@ async def _deliver_followup(js, session: AsyncSession, campaign: Campaign, recip
         await _pause(session, [campaign.id], recipient.error, js.notify)
         await session.commit()
         return False
+    if outcome == AUTO_REPLY:
+        settle(recipient.error)
+        _stop_for_auto_reply(session, recipient, sender, now)
+        await session.commit()
+        return False
     if outcome:
-        settle()
+        settle(_answered_from(recipient, sender))
         recipient.status = outcome
         if outcome == RecipientStatus.BOUNCED:
             recipient.error = "Gmail could not deliver this email"
@@ -757,7 +799,7 @@ SENDAS_FAILED = (
 
 
 def classify_thread(messages: list[dict], my_email: str, sent_id: str | None) -> str | None:
-    """BOUNCED, REPLIED, or FAILED when something other than our own message is in the thread.
+    """BOUNCED, REPLIED, AUTO_REPLY, or FAILED when something other than our own message is in the thread.
 
     FAILED is Gmail telling us it could not send as a "Send mail as" address. The email never left, and the address
     it was meant for did nothing wrong, so it is neither a bounce nor a reason to stop writing to them."""
@@ -774,7 +816,8 @@ def classify_thread(messages: list[dict], my_email: str, sent_id: str | None) ->
         if my_email.lower() in sender:
             continue  # our own follow-up
         if headers.get("auto-submitted", "no").strip().lower() not in ("", "no"):
-            continue  # out-of-office and other automatic answers are not a reply
+            outcome = outcome or AUTO_REPLY  # out-of-office and other automatic answers
+            continue
         outcome = RecipientStatus.REPLIED
     return outcome
 
@@ -818,19 +861,18 @@ async def check_replies(js, now: datetime) -> None:
             if account is None:
                 continue  # its Gmail was disconnected, there is nothing left to read
             try:
-                mailbox = open_mailbox(js, account)
-                messages = await mailbox.thread(recipient.gmail_thread_id)
+                outcome, sender = await thread_outcome(
+                    open_mailbox(js, account),
+                    account.email,
+                    recipient.gmail_thread_id,
+                    recipient.gmail_message_id,
+                    recipient.email,
+                    recipient.sent_at,
+                    company=True,
+                )
             except GmailError as e:
-                logger.warning("Could not read thread %s: %s", recipient.gmail_thread_id, e)
+                logger.warning("Could not look for answers from %s: %s", recipient.email, e)
                 continue
-            outcome = classify_thread(messages, account.email, recipient.gmail_message_id)
-            if outcome is None:
-                try:
-                    if await mailbox.answered_by(recipient.email, recipient.sent_at):
-                        outcome = RecipientStatus.REPLIED
-                except GmailError as e:
-                    logger.warning("Could not look for answers from %s: %s", recipient.email, e)
-                    continue
             if outcome == RecipientStatus.FAILED:
                 recipient.status, recipient.error = RecipientStatus.FAILED, SENDAS_FAILED.format(address=account.email)
                 broken[recipient.campaign_id] = recipient.error
@@ -839,8 +881,10 @@ async def check_replies(js, now: datetime) -> None:
                 if not await is_suppressed(session, recipient.email):
                     session.add(Suppression(email=recipient.email, reason="Bounced"))
                 touched.add(recipient.campaign_id)
+            elif outcome == AUTO_REPLY:
+                _stop_for_auto_reply(session, recipient, sender, now)
             elif outcome == RecipientStatus.REPLIED:
-                recipient.status = RecipientStatus.REPLIED
+                recipient.status, recipient.error = RecipientStatus.REPLIED, _answered_from(recipient, sender)
                 store.log_event(session, "outreach_reply", f"{recipient.email} replied")
         await session.flush()
         for campaign_id, reason in broken.items():

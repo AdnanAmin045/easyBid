@@ -386,7 +386,7 @@ async def _check(session: AsyncSession, js: JobServices, campaign: Campaign) -> 
     if campaign.followups:
         days = [f["days"] for f in campaign.followups]
         warnings.append(
-            f"{len(days)} follow-up(s), {', '.join(str(d) for d in days)} day(s) after the previous email. Anyone who replies or bounces is left alone."
+            f"{len(days)} follow-up(s), {', '.join(str(d) for d in days)} day(s) after the previous email. Anyone who replies (automatic replies included) or bounces is left alone."
         )
     if campaign.ramp_up:
         warnings.append(f"Warm-up is on: {engine.WARMUP_STEP} emails on day one, {engine.WARMUP_STEP} more each day up to {campaign.daily_limit}.")

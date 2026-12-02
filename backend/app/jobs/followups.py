@@ -155,7 +155,7 @@ async def _deliver(js, session, application: JobApplication, step: int, account:
     try:
         mailbox = open_mailbox(js, account)
         # Never follow up blind: look at the conversation, and at anything else they have written, first.
-        outcome = await engine.thread_outcome(
+        outcome, _ = await engine.thread_outcome(
             mailbox,
             account.email,
             application.gmail_thread_id,
@@ -167,6 +167,8 @@ async def _deliver(js, session, application: JobApplication, step: int, account:
         settle(f"Could not check for a reply, will try again: {e}", retry_in=timedelta(minutes=15))
         await session.commit()
         return False
+    if outcome == engine.AUTO_REPLY:
+        outcome = None  # applications are still followed up after an automatic answer
     if outcome:
         settle(application.followup_note)
         await _mark_outcome(session, application, outcome)
@@ -272,6 +274,8 @@ async def check_replies(js, now: datetime) -> None:
                 logger.warning("Could not read thread %s: %s", application.gmail_thread_id, e)
                 continue
             outcome = engine.classify_thread(messages, account.email, application.gmail_message_id)
+            if outcome == engine.AUTO_REPLY:
+                outcome = None  # applications are still followed up after an automatic answer
             if outcome is None:
                 try:
                     if await mailbox.answered_by(application.to_email, application.sent_at):

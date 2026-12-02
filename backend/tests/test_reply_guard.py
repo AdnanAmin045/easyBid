@@ -29,10 +29,50 @@ async def test_a_reply_in_a_new_conversation_stops_the_campaign_follow_up(outrea
     assert states == {ANN: "replied", "bob@globex.io": "sent"}
 
 
-async def test_an_automatic_answer_in_the_inbox_is_not_a_reply(outreach, google):
+async def test_an_automatic_answer_stops_follow_ups_without_counting_as_a_reply(outreach, google):
+    client, js = outreach
+    campaign = await first_round(client, js, followups=PLAN[:1], text=f"{ANN},Ann Lee,Acme Labs\n")
+    google.inbox.append({"id": "n1", "from": ANN, "auto": "auto-replied"})
+    assert await engine.tick(js, now=at(3 * DAY + 100)) == 0
+    assert len(google.sent) == 1
+    ann = (await recipients(client, campaign["id"]))[0]
+    assert ann["status"] == "sent" and ann["followups_sent"] == 0 and ann["error"] == "Automatic reply received, no follow-ups"
+    state = (await client.get(f"/api/outreach/campaigns/{campaign['id']}")).json()
+    assert state["followups_scheduled"] == 0
+
+    # A person writing afterwards still counts as a reply.
+    google.inbox.append({"id": "n2", "from": ANN})
+    await engine.check_replies(js, at(4 * DAY))
+    ann = (await recipients(client, campaign["id"]))[0]
+    assert ann["status"] == "replied" and ann["error"] is None
+
+
+async def test_an_automatic_answer_in_the_thread_stops_follow_ups(outreach, google, monkeypatch):
     client, js = outreach
     await first_round(client, js, followups=PLAN[:1], text=f"{ANN},Ann Lee,Acme Labs\n")
-    google.inbox.append({"id": "n1", "from": ANN, "auto": "auto-replied"})
+
+    async def thread(refresh, thread_id):
+        headers = [{"name": "From", "value": "careers+noreply@acmelabs.io"}, {"name": "Auto-Submitted", "value": "auto-replied"}]
+        return [{"id": "auto1", "payload": {"headers": headers}}]
+
+    monkeypatch.setattr(js.gmail, "thread", thread)
+    assert await engine.tick(js, now=at(3 * DAY + 100)) == 0
+    assert len(google.sent) == 1
+
+
+async def test_a_colleague_answering_from_the_same_company_stops_follow_ups(outreach, google):
+    client, js = outreach
+    campaign = await first_round(client, js, followups=PLAN[:1], text=f"{ANN},Ann Lee,Acme Labs\n")
+    google.inbox.append({"id": "n1", "from": "Berit <berit@acmelabs.io>"})
+    assert await engine.tick(js, now=at(3 * DAY + 100)) == 0
+    ann = (await recipients(client, campaign["id"]))[0]
+    assert ann["status"] == "replied" and ann["error"] == "Answered from berit@acmelabs.io"
+
+
+async def test_a_stranger_at_a_shared_mail_provider_is_not_an_answer(outreach, google):
+    client, js = outreach
+    await first_round(client, js, followups=PLAN[:1], text="ann.lee@gmail.com,Ann Lee,Acme Labs\n")
+    google.inbox.append({"id": "n1", "from": "someone.else@gmail.com"})
     assert await engine.tick(js, now=at(3 * DAY + 100)) == 1
 
 

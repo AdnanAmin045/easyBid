@@ -158,11 +158,11 @@ async def test_a_campaign_sends_and_follows_up_over_smtp_and_stops_at_a_reply(ou
     world = plug(js)
     account = await add_mailbox(client)
     campaign = await make_campaign(client, followups=PLAN[:1], gmail_account_id=account["id"])
-    await import_text(client, campaign["id"], "email,name,company\nann@acmelabs.io,Ann Lee,Acme\nbob@globex.io,Bob Stone,Globex\ncarol@initech.io,Carol,Initech")
+    await import_text(client, campaign["id"], "email,name,company\nann@acmelabs.io,Ann Lee,Acme\nbob@globex.io,Bob Stone,Globex\ncarol@initech.io,Carol,Initech\ndave@umbrella.io,Dave,Umbrella")
     await start(client, campaign["id"])
-    for i in range(3):
+    for i in range(4):
         assert await engine.tick(js, now=at(i * 61)) == 1
-    assert [m["To"] for m in world.sent] == ["ann@acmelabs.io", "bob@globex.io", "carol@initech.io"]
+    assert [m["To"] for m in world.sent] == ["ann@acmelabs.io", "bob@globex.io", "carol@initech.io", "dave@umbrella.io"]
     assert BOX in world.sent[0]["From"] and "Adnan Codevryn" in world.sent[0]["From"]
     assert world.sent[0].get_content().rstrip().endswith("Codevryn")  # the mailbox's own signature
     assert not google.sent  # nothing went through Gmail
@@ -171,17 +171,17 @@ async def test_a_campaign_sends_and_follows_up_over_smtp_and_stops_at_a_reply(ou
         rows = {r.email: r for r in await session.scalars(select(Recipient))}
     assert rows["ann@acmelabs.io"].gmail_thread_id == str(world.sent[0]["Message-ID"])
 
-    # Bob answered inside the conversation, Carol wrote separately, an out-of-office does not count.
+    # Bob answered inside the conversation, Carol wrote separately, Dave's out-of-office only stops his follow-up.
     world.reply(**{"from": "Bob Stone <bob@globex.io>", "references": str(world.sent[1]["Message-ID"])})
     world.reply(**{"from": "carol@initech.io", "references": ""})
-    world.reply(**{"from": "ann@acmelabs.io", "auto": "auto-replied", "references": ""})
-    sent = [await engine.tick(js, now=at(3 * DAY + 100 + i * 61)) for i in range(3)]
+    world.reply(**{"from": "dave@umbrella.io", "auto": "auto-replied", "references": ""})
+    sent = [await engine.tick(js, now=at(3 * DAY + 100 + i * 61)) for i in range(4)]
     assert sum(sent) == 1
-    follow = world.sent[3]
+    follow = world.sent[4]
     assert follow["To"] == "ann@acmelabs.io" and follow["In-Reply-To"] == world.sent[0]["Message-ID"]
     assert follow["Subject"].startswith("Re: ")
     states = {r["email"]: r["status"] for r in await recipients(client, campaign["id"])}
-    assert states == {"ann@acmelabs.io": "sent", "bob@globex.io": "replied", "carol@initech.io": "replied"}
+    assert states == {"ann@acmelabs.io": "sent", "bob@globex.io": "replied", "carol@initech.io": "replied", "dave@umbrella.io": "sent"}
 
 
 async def test_a_bounce_in_the_inbox_marks_the_recipient_and_blocks_the_address(outreach, google):

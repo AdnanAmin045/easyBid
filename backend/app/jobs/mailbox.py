@@ -19,12 +19,12 @@ from email.utils import parseaddr
 
 from app.config import get_env
 from app.jobs import gmail as gmail_lib
-from app.jobs.gmail import GmailError, Incoming, html_to_text, is_automatic
+from app.jobs.gmail import Answer, GmailError, Incoming, html_to_text, is_automatic, pick_answer
 from app.jobs.models import GmailAccount
 
 TIMEOUT = 30
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-HEADERS = "FROM AUTO-SUBMITTED"
+HEADERS = "FROM AUTO-SUBMITTED PRECEDENCE LIST-UNSUBSCRIBE"
 
 
 class Mailbox:
@@ -36,9 +36,14 @@ class Mailbox:
         """The other messages of a conversation, with their From and Auto-Submitted headers, as Gmail returns them."""
         raise NotImplementedError
 
-    async def answered_by(self, address: str, since: datetime) -> bool:
-        """Whether `address` wrote to this mailbox after `since`, in any conversation (automatic mail does not count)."""
+    async def answer_from(self, address: str, since: datetime, domain: str = "") -> Answer | None:
+        """What `address` (or anyone at `domain`) wrote to this mailbox after `since`, in any conversation, or None."""
         raise NotImplementedError
+
+    async def answered_by(self, address: str, since: datetime) -> bool:
+        """Whether a person at `address` wrote to this mailbox after `since` (automatic mail does not count)."""
+        found = await self.answer_from(address, since)
+        return found is not None and not found.auto
 
     async def incoming(self, thread_id: str, address: str, since: datetime) -> list[Incoming]:
         """The messages of a conversation with their text, oldest first: what `address` wrote in it or after `since`.
@@ -57,8 +62,8 @@ class GmailMailbox(Mailbox):
     async def thread(self, thread_id):
         return await self.client.thread(self.refresh, thread_id)
 
-    async def answered_by(self, address, since):
-        return await self.client.answered_by(self.refresh, address, since)
+    async def answer_from(self, address, since, domain=""):
+        return await self.client.answer_from(self.refresh, address, since, domain)
 
     async def incoming(self, thread_id, address, since):
         return await self.client.incoming(self.refresh, thread_id, address, since)
@@ -302,19 +307,14 @@ class SmtpMailbox(Mailbox):
     async def thread(self, thread_id):
         return await asyncio.to_thread(self._thread, thread_id)
 
-    def _answered_by(self, address: str, since: datetime) -> bool:
-        for m in self._search("FROM", '"' + address.replace('"', "") + '"', "SINCE", _imap_date(since)):
-            if m["date"] is not None and m["date"] < since:
-                continue  # SINCE works in whole days: something from earlier that day is not an answer
-            sender = m["headers"].get("from", "").lower()
-            if "mailer-daemon" in sender or "postmaster" in sender:
-                continue
-            if m["headers"].get("auto-submitted", "no").strip().lower() in ("", "no"):
-                return True
-        return False
+    def _answer_from(self, address: str, since: datetime, domain: str) -> Answer | None:
+        wanted = f"@{domain}" if domain else address
+        found = self._search("FROM", '"' + wanted.replace('"', "") + '"', "SINCE", _imap_date(since))
+        # SINCE works in whole days: something from earlier that day is not an answer
+        return pick_answer([m["headers"] for m in found if m["date"] is None or m["date"] >= since], address, domain)
 
-    async def answered_by(self, address, since):
-        return await asyncio.to_thread(self._answered_by, address, since)
+    async def answer_from(self, address, since, domain=""):
+        return await asyncio.to_thread(self._answer_from, address, since, domain)
 
     # --- checking the settings before they are saved ---
 

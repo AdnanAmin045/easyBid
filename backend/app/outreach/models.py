@@ -104,6 +104,7 @@ class Recipient(Base):
     gmail_message_id: Mapped[str | None] = mapped_column(String(100))
     gmail_thread_id: Mapped[str | None] = mapped_column(String(100))
     sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # the first email
+    auto_reply_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # only a machine answered: no follow-ups
     # Follow-up bookkeeping. last_contact_at is the latest email of any kind and drives the limits and the delays.
     last_contact_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
     followups_sent: Mapped[int] = mapped_column(Integer, default=0)  # steps done or skipped

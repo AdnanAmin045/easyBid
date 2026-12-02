@@ -60,6 +60,36 @@ class Incoming:
     auto: bool = False  # out-of-office and other automatic mail
 
 
+@dataclass
+class Answer:
+    """Mail that came back from someone who was written to."""
+
+    sender: str  # the address it came from, lowercase
+    auto: bool  # written by a machine: an out-of-office or an "we received your message"
+
+
+def pick_answer(messages: list[dict[str, str]], address: str, domain: str = "") -> Answer | None:
+    """The answer among messages given as lowercase header names, a person's before a machine's. Bounces are not answers.
+
+    With `domain`, anyone writing from it counts too: companies often answer from a colleague or a help desk. Newsletters
+    from such another address are treated as automatic.
+    """
+    automatic = None
+    for headers in messages:
+        sender = parseaddr(headers.get("from", ""))[1].lower()
+        if "mailer-daemon" in sender or "postmaster" in sender:
+            continue
+        auto = headers.get("auto-submitted", "no").strip().lower() not in ("", "no")
+        if domain and sender != address.lower():
+            if sender.rpartition("@")[2] != domain:
+                continue
+            auto = auto or "list-unsubscribe" in headers or headers.get("precedence", "").strip().lower() in ("bulk", "list", "junk")
+        if not auto:
+            return Answer(sender, False)
+        automatic = automatic or Answer(sender, True)
+    return automatic
+
+
 AUTO_SUBJECT = re.compile(r"^\s*(automatic reply|auto[- ]?reply|autoreply|out of office|undeliverable|delivery status)", re.I)
 
 
@@ -308,34 +338,30 @@ class GmailClient:
             return []
         return (await self._json(res)).get("messages", [])
 
-    async def answered_by(self, refresh_token: str, address: str, since: datetime) -> bool:
-        """Whether `address` wrote to this mailbox after `since`, in any conversation.
+    async def answer_from(self, refresh_token: str, address: str, since: datetime, domain: str = "") -> Answer | None:
+        """What `address` (or anyone at `domain`) wrote to this mailbox after `since`, in any conversation, or None.
 
         Catches answers that start a new thread or come from a forwarded conversation, which the thread alone misses.
-        Out-of-office and other automatic messages do not count.
+        Spam is searched too: an answer that landed there is still an answer.
         """
         token = await self.access_token(refresh_token)
         headers = {"Authorization": f"Bearer {token}"}
-        query = f"from:{address} after:{int(since.timestamp())}"
+        query = f"from:{domain or address} after:{int(since.timestamp())}"
+        wanted = ("From", "Auto-Submitted", "Precedence", "List-Unsubscribe")
+        found: list[dict[str, str]] = []
         try:
-            res = await self._http.get(f"{API}/messages", headers=headers, params={"q": query, "maxResults": 10})
-            found = (await self._json(res)).get("messages", [])
-            for item in found:
+            res = await self._http.get(f"{API}/messages", headers=headers, params={"q": query, "maxResults": 25, "includeSpamTrash": "true"})
+            for item in (await self._json(res)).get("messages", []):
                 res = await self._http.get(
                     f"{API}/messages/{item['id']}",
                     headers=headers,
-                    params=[("format", "metadata"), ("metadataHeaders", "Auto-Submitted"), ("metadataHeaders", "From")],
+                    params=[("format", "metadata"), *(("metadataHeaders", name) for name in wanted)],
                 )
                 message = await self._json(res)
-                sent = {h["name"].lower(): h["value"] for h in message.get("payload", {}).get("headers", [])}
-                sender = sent.get("from", "").lower()
-                if "mailer-daemon" in sender or "postmaster" in sender:
-                    continue
-                if sent.get("auto-submitted", "no").strip().lower() in ("", "no"):
-                    return True
+                found.append({h["name"].lower(): h["value"] for h in message.get("payload", {}).get("headers", [])})
         except httpx.HTTPError as e:
             raise GmailError(f"Could not reach Google: {e!r}") from e
-        return False
+        return pick_answer(found, address, domain)
 
     async def incoming(self, refresh_token: str, thread_id: str, address: str, since: datetime) -> list[Incoming]:
         """Every message of the thread, plus anything `address` wrote since `since` in other conversations, oldest first."""

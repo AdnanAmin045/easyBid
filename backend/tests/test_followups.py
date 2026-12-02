@@ -82,11 +82,11 @@ async def test_follow_ups_go_in_the_same_thread_after_the_chosen_days_and_skip_p
     assert await engine.tick(js, now=at(30 * DAY)) == 0 and len(google.sent) == 7
 
 
-async def test_an_out_of_office_answer_does_not_stop_the_follow_up(outreach, google):
+async def test_an_out_of_office_answer_stops_the_follow_up(outreach, google):
     client, js = outreach
     await first_round(client, js, followups=PLAN[:1], text="ann.lee@acmelabs.io,Ann Lee,Acme Labs\n")
     thread_with(google, "t1", "ann.lee@acmelabs.io", auto="auto-replied")
-    assert await engine.tick(js, now=at(3 * DAY + 100)) == 1
+    assert await engine.tick(js, now=at(3 * DAY + 100)) == 0 and len(google.sent) == 1
 
 
 async def test_follow_ups_obey_the_daily_limit_and_stop_for_bounces_and_suppression(outreach, google):
