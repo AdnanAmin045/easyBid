@@ -38,7 +38,10 @@ HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 INK = (15, 23, 42)  # text on paper-coloured notes, whatever the poster's own colours are
 INK_SOFT = (71, 85, 105)
-PASTELS = ((255, 236, 150), (255, 210, 186), (198, 234, 210), (204, 222, 250), (240, 216, 246))
+PASTELS = (
+    (255, 236, 150), (255, 210, 186), (198, 234, 210), (204, 222, 250), (240, 216, 246),
+    (255, 220, 220), (214, 237, 220), (255, 243, 205), (220, 232, 253), (243, 212, 240),
+)
 MARKER = (255, 226, 110)  # a yellow highlighter, used on light posters
 
 
@@ -127,18 +130,47 @@ class Look:
     variant: int  # 0 or 1
     mark: str  # "marker" (highlighter), "underline" (hand-drawn)
     seed: int
+    ml: int      # left margin in poster pixels (60 / 72 / 86 / 100)
+    mr: int      # right margin in poster pixels (60 / 72 / 86 / 100)
+    deco: str    # background decoration: "circle_br|bl|tr", "rings_br|bl", "bars", "leftbar", "scatter", "none"
+    tilt: float  # base angle offset for tilted card/note elements: -0.75 to +0.75
+
+
+# Decoration options (index via bits of hash): circle most common, leftbar/scatter/none less frequent
+_DECOS = (
+    "circle_br", "circle_br", "circle_br", "circle_br",
+    "circle_bl", "circle_bl",
+    "circle_tr",
+    "rings_br", "rings_br",
+    "rings_bl",
+    "bars",
+    "leftbar",
+    "scatter",
+    "none",
+    "circle_br", "circle_bl",
+)
+# Margin options (index via bits of hash): 72 and 86 most common for a balanced composition
+_MARGINS = (72, 72, 72, 86, 86, 86, 60, 100)
 
 
 def look_of(spec: dict) -> Look:
     key = f"look|{spec.get('template', '')}|{spec.get('headline', '')}|{spec.get('stat', '')}|{spec.get('kicker', '')}".encode()
     h = zlib.crc32(key)
     serif = bool((h >> 5) & 1)
+    ml = _MARGINS[(h >> 8) & 7]
+    mr = _MARGINS[(h >> 11) & 7]
+    deco = _DECOS[(h >> 14) & 15]
+    tilt = ((h >> 18) & 15) / 10.0 - 0.75  # -0.75 to +0.75
     return Look(
         face="serif" if serif else "sans",
         weight=620 if serif else 800,
         variant=(h >> 4) & 1,
         mark=("marker", "underline", "marker")[(h >> 2) % 3],
         seed=h,
+        ml=ml,
+        mr=mr,
+        deco=deco,
+        tilt=tilt,
     )
 
 
@@ -444,20 +476,55 @@ class Page:
 
 
 def decorate(p: "Page") -> None:
-    """A large soft circle and a thin ring in the bottom-right corner, drawn behind the content (only on empty paper, so cards
-    and their shadows are never touched): depth without clutter. Solid colours mixed from the paper, so it is never muddy."""
+    """Background decoration drawn behind content (only on empty paper, so cards and their shadows are never touched).
+    Style and position come from p.look.deco, so every poster gets a different composition."""
+    deco = p.look.deco
+    if deco == "none":
+        return
     dark = luminance(p.base) < 0.4
     layer = p.blank.copy()
     d = ImageDraw.Draw(layer)
-    cx, cy, r = (W - 70) * SCALE, (H - 40) * SCALE, 330 * SCALE
-    r2 = 235 * SCALE
-    if dark:  # a filled disc turns muddy on dark paper, so two thin rings instead
-        ring = mix(p.base, p.accent, 0.35)
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=ring, width=3 * SCALE)
-        d.ellipse([cx - r2, cy - r2, cx + r2, cy + r2], outline=ring, width=3 * SCALE)
-    else:
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=mix(p.base, p.accent, 0.11))
-        d.ellipse([cx - r2, cy - r2, cx + r2, cy + r2], outline=mix(p.base, p.accent, 0.30), width=3 * SCALE)
+
+    if deco.startswith("circle_"):
+        pos = deco[7:]  # "br", "bl", "tr"
+        cx = (W - 70) * SCALE if pos in ("br", "tr") else 70 * SCALE
+        cy = (H - 40) * SCALE if pos in ("br", "bl") else 160 * SCALE
+        r, r2 = 330 * SCALE, 235 * SCALE
+        if dark:
+            ring = mix(p.base, p.accent, 0.35)
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=ring, width=3 * SCALE)
+            d.ellipse([cx - r2, cy - r2, cx + r2, cy + r2], outline=ring, width=3 * SCALE)
+        else:
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=mix(p.base, p.accent, 0.11))
+            d.ellipse([cx - r2, cy - r2, cx + r2, cy + r2], outline=mix(p.base, p.accent, 0.30), width=3 * SCALE)
+
+    elif deco.startswith("rings_"):
+        pos = deco[6:]  # "br" or "bl"
+        cx = (W - 70) * SCALE if pos == "br" else 70 * SCALE
+        cy = (H - 40) * SCALE
+        ring_col = mix(p.base, p.accent, 0.22 if not dark else 0.38)
+        for r in (330 * SCALE, 240 * SCALE, 158 * SCALE):
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=ring_col, width=3 * SCALE)
+
+    elif deco == "bars":
+        bar_col = mix(p.base, p.accent, 0.13 if not dark else 0.34)
+        for i, bw in enumerate((220, 155, 95)):
+            by = (H - 165 + i * 36) * SCALE
+            d.rounded_rectangle([(W - 72 - bw) * SCALE, by, (W - 60) * SCALE, by + 20 * SCALE], radius=4 * SCALE, fill=bar_col)
+
+    elif deco == "leftbar":
+        bar_col = mix(p.base, p.accent, 0.30 if not dark else 0.48)
+        d.rectangle([0, 155 * SCALE, 18 * SCALE, (H - 115) * SCALE], fill=bar_col)
+
+    elif deco == "scatter":
+        rng2 = random.Random(p.look.seed ^ 0xCAFE)
+        dot_col = mix(p.base, p.accent, 0.14 if not dark else 0.30)
+        for _ in range(10):
+            dx = rng2.randint(W // 2, W - 44) * SCALE
+            dy_v = rng2.randint(H // 2, H - 80) * SCALE
+            dr = rng2.randint(10, 28) * SCALE
+            d.ellipse([dx - dr, dy_v - dr, dx + dr, dy_v + dr], fill=dot_col)
+
     empty = ImageChops.difference(p.img, p.blank).convert("L").point(lambda v: 255 if v <= 3 else 0)
     p.img.paste(layer, (0, 0), empty)
 
@@ -617,7 +684,7 @@ def render_stat(spec: dict, brand: Brand) -> Image.Image:
     p = start(spec, brand)
     draw, look = p.draw, p.look
     left, width = 72, W - 144
-    stat = str(spec.get("stat", "")).strip() or "—"
+    stat = str(spec.get("stat", "")).strip() or "â€”"
     sface, sweight = (look.face, 700 if look.face == "serif" else 850)
     room = width - (150 if look.variant == 0 else 220)
     for size in range(320, 90, -10):
@@ -661,7 +728,7 @@ def render_statement(spec: dict, brand: Brand) -> Image.Image:
     body = spec.get("headline", "")
     caption = spec.get("caption", "")
     if look.variant == 0:
-        draw.text((left * SCALE, 215 * SCALE), "“", font=font(300, 700, "serif"), fill=p.accent, anchor="la")
+        draw.text((left * SCALE, 215 * SCALE), "â€œ", font=font(300, 700, "serif"), fill=p.accent, anchor="la")
         y = draw_headline(draw, body, left, 470, width, 660, range(78, 41, -2), look, p.text, p.accent, p.base, p.rng, 9, gap=1.2)
         if caption:
             squiggle(draw, left, left + 130, y + 40, p.accent, 5, p.rng)
