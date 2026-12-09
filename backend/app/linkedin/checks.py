@@ -161,9 +161,6 @@ def poster_from(raw: dict, mode: str, post: str, brand: Brand, facts: str = "") 
         "footer": "",
         "aside": " ".join(str(raw.get("aside", "")).split())[:40],
     }
-    source = " ".join(str(raw.get("source", "")).split())[:30]
-    if source and source.lower() in facts.lower():  # only a source that is really in the research
-        spec["footer"] = f"Source: {source}"
     if template in ("points", "compare", "checklist", "flow", "grid") and (len(points) < 2 or not spec["headline"]):
         template = spec["template"] = "statement"
     if template == "stat" and not (spec["stat"] and spec["stat_label"]):
