@@ -567,7 +567,7 @@ def finish(p: Page, spec: dict) -> Image.Image:
 
 
 def head(p: Page, text: str, y: float, max_h: float, sizes=range(84, 47, -2), max_lines=4, marked=True) -> float:
-    return draw_headline(p.draw, text, 72, y, W - 144, max_h, sizes, p.look, p.text, p.accent, p.base, p.rng, max_lines, marked=marked)
+    return draw_headline(p.draw, text, p.look.ml, y, W - p.look.ml - p.look.mr, max_h, sizes, p.look, p.text, p.accent, p.base, p.rng, max_lines, marked=marked)
 
 
 def rows_of(spec: dict, limit: int) -> list[dict]:
@@ -583,7 +583,7 @@ def render_points(spec: dict, brand: Brand) -> Image.Image:
     p = start(spec, brand)
     draw, look = p.draw, p.look
     points = rows_of(spec, 5)
-    left, width = 72, W - 144
+    left, width = look.ml, W - look.ml - look.mr
     bottom, top_limit = H - 150, 200
     notes = look.variant == 1
     tface, tweight = (look.face, 620 if look.face == "serif" else 750)
@@ -620,8 +620,10 @@ def render_points(spec: dict, brand: Brand) -> Image.Image:
                 draw_lines(draw, left + 84, ty + 8, b_lines, bf, p.muted, body_size, 1.38)
             y += h + spread
     else:
-        angles = (-1.3, 1.0, -0.8, 1.4, -1.1)
-        shifts = (0, 70, 20, 70, 0)
+        _rng2 = random.Random(look.seed ^ 0x1111)
+        angles = tuple(look.tilt + _rng2.uniform(-1.4, 1.4) for _ in range(5))
+        shift_base = min(70, int(width * 0.075))
+        shifts = (0, shift_base, shift_base // 3, shift_base, 0)
         for i, (t_lines, b_lines, h) in enumerate(built):
             w = width - 70
             nh = h
@@ -640,7 +642,7 @@ def render_checklist(spec: dict, brand: Brand) -> Image.Image:
     p = start(spec, brand)
     draw, look = p.draw, p.look
     items = rows_of(spec, 5)
-    left, width = 72, W - 144
+    left, width = look.ml, W - look.ml - look.mr
     bottom, top_limit = H - 150, 200
     sheet = look.variant == 1
     tface, tweight = look.face, (620 if look.face == "serif" else 750)
@@ -673,8 +675,9 @@ def render_checklist(spec: dict, brand: Brand) -> Image.Image:
     else:
         sh = list_h - 90 + extra * len(built) + 70
         sw = width - 30
+        sheet_angle = -1.1 + look.tilt
         paper(
-            p.img, (sw, sh), (left + sw / 2 + 12, y + sh / 2 + 18), -1.1, (255, 252, 244),
+            p.img, (sw, sh), (left + sw / 2 + 12, y + sh / 2 + 18), sheet_angle, (255, 252, 244),
             lambda d, ox, oy: rows(d, ox + 60, oy + 50, INK, INK_SOFT, (15, 23, 42, 40), (180, 40, 30)), tape=True, tape_x=0.5,
         )
     return finish(p, spec)
@@ -683,8 +686,8 @@ def render_checklist(spec: dict, brand: Brand) -> Image.Image:
 def render_stat(spec: dict, brand: Brand) -> Image.Image:
     p = start(spec, brand)
     draw, look = p.draw, p.look
-    left, width = 72, W - 144
-    stat = str(spec.get("stat", "")).strip() or "â€”"
+    left, width = look.ml, W - look.ml - look.mr
+    stat = str(spec.get("stat", "")).strip() or "—"
     sface, sweight = (look.face, 700 if look.face == "serif" else 850)
     room = width - (150 if look.variant == 0 else 220)
     for size in range(320, 90, -10):
@@ -711,7 +714,8 @@ def render_stat(spec: dict, brand: Brand) -> Image.Image:
 
         top = max(270, (H - note_h) / 2 - 120)
         cy = top + note_h / 2
-        paper(p.img, (note_w, note_h), (left + note_w / 2 + 14, cy), -2.2, PASTELS[look.seed % len(PASTELS)], content, tape=True, tape_x=0.3)
+        note_angle = -2.2 + look.tilt
+        paper(p.img, (note_w, note_h), (left + note_w / 2 + 14, cy), note_angle, PASTELS[look.seed % len(PASTELS)], content, tape=True, tape_x=0.3)
         y = top + note_h + 70
     lf, l_lines, l_size = fit(draw, label, width, 300, range(60, 35, -2), 780 if look.face == "sans" else 620, 1.15, 4, look.face)
     y = draw_lines(draw, left, y, l_lines, lf, p.text, l_size, 1.15)
@@ -724,11 +728,11 @@ def render_stat(spec: dict, brand: Brand) -> Image.Image:
 def render_statement(spec: dict, brand: Brand) -> Image.Image:
     p = start(spec, brand)
     draw, look = p.draw, p.look
-    left, width = 72, W - 144
+    left, width = look.ml, W - look.ml - look.mr
     body = spec.get("headline", "")
     caption = spec.get("caption", "")
     if look.variant == 0:
-        draw.text((left * SCALE, 215 * SCALE), "â€œ", font=font(300, 700, "serif"), fill=p.accent, anchor="la")
+        draw.text((left * SCALE, 215 * SCALE), "“", font=font(300, 700, "serif"), fill=p.accent, anchor="la")
         y = draw_headline(draw, body, left, 470, width, 660, range(78, 41, -2), look, p.text, p.accent, p.base, p.rng, 9, gap=1.2)
         if caption:
             squiggle(draw, left, left + 130, y + 40, p.accent, 5, p.rng)
@@ -746,7 +750,8 @@ def render_statement(spec: dict, brand: Brand) -> Image.Image:
             draw_lines(d, ox + pad, oy + pad, lines, f, INK, size, 1.2)
 
         top = max(250, (H - sh) / 2 - 60)
-        paper(p.img, (sw, sh), (left + sw / 2 + 10, top + sh / 2), 1.3, (255, 252, 244), content, tape=True, tape_x=0.72)
+        sheet_angle = 1.3 + look.tilt
+        paper(p.img, (sw, sh), (left + sw / 2 + 10, top + sh / 2), sheet_angle, (255, 252, 244), content, tape=True, tape_x=0.72)
         if caption:
             cf, c_lines, c_size = fit(draw, caption, width, 160, range(32, 24, -1), 450, 1.4, 3)
             draw_lines(draw, left, top + sh + 56, c_lines, cf, p.muted, c_size, 1.4)
@@ -757,7 +762,7 @@ def render_compare(spec: dict, brand: Brand) -> Image.Image:
     """The common approach crossed out on the left, the better one on the right."""
     p = start(spec, brand)
     draw, look = p.draw, p.look
-    left, width = 72, W - 144
+    left, width = look.ml, W - look.ml - look.mr
     rows = rows_of(spec, 4)
     notes = look.variant == 1
     bottom = H - 150
@@ -782,7 +787,8 @@ def render_compare(spec: dict, brand: Brand) -> Image.Image:
             break
     free = bottom - y - total
     spread = min(40, free / max(1, len(built))) if free > 0 else 0
-    angles = (-1.2, 1.0, -0.9, 1.2)
+    _rng2 = random.Random(look.seed ^ 0x2222)
+    angles = tuple((1 if _rng2.random() > 0.5 else -1) * _rng2.uniform(0.6, 1.5) + look.tilt for _ in range(4))
     for i, (l_lines, r_lines, h) in enumerate(built):
         if i:
             draw.line([left * SCALE, (y - spread / 2) * SCALE, (left + width) * SCALE, (y - spread / 2) * SCALE], fill=(*p.text, 38), width=1 * SCALE)
@@ -813,7 +819,7 @@ def render_flow(spec: dict, brand: Brand) -> Image.Image:
     p = start(spec, brand)
     draw, look = p.draw, p.look
     steps = rows_of(spec, 5)
-    left, width = 72, W - 144
+    left, width = look.ml, W - look.ml - look.mr
     bottom, top_limit = H - 150, 200
     tface, tweight = look.face, (620 if look.face == "serif" else 750)
     n = len(steps)
@@ -840,6 +846,7 @@ def render_flow(spec: dict, brand: Brand) -> Image.Image:
                 draw_lines(draw, x_text, ty + 6, wrap(draw, s_["text"], bf, text_w)[:2], bf, p.muted, bsize, 1.35)
     else:
         box_h = step_h - 34
+        _box_angles = (-0.8 + look.tilt, 0.9 + look.tilt)
         for i, s_ in enumerate(steps):
             top = y0 + i * step_h
             fill = PASTELS[(i + look.seed) % len(PASTELS)]
@@ -854,7 +861,7 @@ def render_flow(spec: dict, brand: Brand) -> Image.Image:
                 if body:
                     draw_lines(d, ox + 100, ty + 8, body, bf, INK_SOFT, bsize, 1.3)
 
-            paper(p.img, (width - 100, box_h), (left + shift + (width - 100) / 2, top + box_h / 2), (-0.8, 0.9)[i % 2], fill, content, tape=False)
+            paper(p.img, (width - 100, box_h), (left + shift + (width - 100) / 2, top + box_h / 2), _box_angles[i % 2], fill, content, tape=False)
             if i < n - 1:
                 ax = left + width / 2 + (shift if i % 2 == 0 else 0)
                 stroke(draw, [(ax, top + box_h + 4), (ax + 3, top + step_h - 2)], p.accent, 4, p.rng, wobble=0.6)
@@ -867,7 +874,7 @@ def render_grid(spec: dict, brand: Brand) -> Image.Image:
     p = start(spec, brand)
     draw, look = p.draw, p.look
     cards = rows_of(spec, 4)
-    left, width = 72, W - 144
+    left, width = look.ml, W - look.ml - look.mr
     bottom, top_limit = H - 150, 200
     tface, tweight = look.face, (620 if look.face == "serif" else 750)
     y0 = head(p, spec.get("headline", ""), top_limit, 300, range(72, 47, -2), 3) + 44
@@ -878,6 +885,7 @@ def render_grid(spec: dict, brand: Brand) -> Image.Image:
     ch = min(430, (bottom - y0 - gap * (rows_n - 1)) / rows_n)
     tsize, bsize = (40, 30) if ch > 250 else (32, 25)
     tf, bf = font(tsize, tweight, tface), font(bsize, 450)
+    _card_base_angles = (-1.4 + look.tilt, 1.1 + look.tilt, 0.9 + look.tilt, -1.0 + look.tilt)
     for i, c_ in enumerate(cards):
         col, row = i % cols, i // cols
         x, y = left + col * (cw + gap), y0 + row * (ch + gap)
@@ -889,7 +897,7 @@ def render_grid(spec: dict, brand: Brand) -> Image.Image:
                 if b_lines:
                     draw_lines(d, ox + 34, ty + 10, b_lines, bf, INK_SOFT, bsize, 1.35)
 
-            paper(p.img, (cw - 12, ch - 12), (x + cw / 2, y + ch / 2), (-1.4, 1.1, 0.9, -1.0)[i % 4], PASTELS[(i + look.seed) % len(PASTELS)], content, tape=True, tape_x=0.25 + 0.5 * ((i * 3 % 5) / 5))
+            paper(p.img, (cw - 12, ch - 12), (x + cw / 2, y + ch / 2), _card_base_angles[i % 4], PASTELS[(i + look.seed) % len(PASTELS)], content, tape=True, tape_x=0.25 + 0.5 * ((i * 3 % 5) / 5))
         else:
             draw.line([x * SCALE, y * SCALE, (x + cw) * SCALE, y * SCALE], fill=p.text, width=3 * SCALE)
             draw.text((x * SCALE, (y + 10) * SCALE), str(i + 1), font=font(96, 700, "hand"), fill=p.accent, anchor="la")
