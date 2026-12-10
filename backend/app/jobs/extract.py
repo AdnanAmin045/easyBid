@@ -124,6 +124,7 @@ async def extract(text: str, llm: LLM, model: str, lookup: MailServerLookup) -> 
             system=f"Extract the details of this job posting.\n\n{DATA_GUARD}",
             user=f"<job_description>\n{text}\n</job_description>",
             schema=EXTRACTION_SCHEMA,
+            backup=True,
         )
         data = json.loads(raw)
         ai_emails = [e for e in data.pop("emails", []) if isinstance(e, str)]
