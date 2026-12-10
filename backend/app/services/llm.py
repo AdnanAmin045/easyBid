@@ -49,6 +49,9 @@ MISSING_MODEL_REST = timedelta(hours=6)
 # gemini-pro-latest is not on it: free keys have a limit of 0 for it, so it only ever answers 429.
 # It still works when chosen in Settings, for keys with billing.
 GEMINI_LADDER = ("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-flash-latest")
+# Open Gemma, on the same Gemini keys but with a free quota of its own. It is slow and tends to make facts up when
+# it writes, so only reading and screening fall back to it, after every other model.
+BACKUP_MODEL = "gemma-4-31b-it"
 # Groq and OpenAI say "Please try again in 16.035s" (or 1m2s) in a rate-limit message.
 TRY_AGAIN_IN = re.compile(r"try again in (?:(\d+)m)?(\d+(?:\.\d+)?)s", re.I)
 RETRY_DELAY = re.compile(r"retryDelay['\"]?\s*:\s*['\"]?(\d+(?:\.\d+)?)s")
@@ -219,7 +222,7 @@ def gemini_error(e: genai_errors.APIError) -> LLMError:
 
 
 def provider_of(model: str) -> str:
-    if model.startswith("gemini"):
+    if model.startswith(("gemini", "gemma")):
         return "gemini"
     prefix = model.split("/", 1)[0]
     return prefix if "/" in model and prefix in OPENAI_STYLE else "anthropic"
@@ -273,12 +276,28 @@ class LLM:
         )
 
     async def complete(
-        self, *, model: str, system: str, user: str, schema: dict | None = None, fallbacks: list[str] | tuple[str, ...] = ()
+        self,
+        *,
+        model: str,
+        system: str,
+        user: str,
+        schema: dict | None = None,
+        fallbacks: list[str] | tuple[str, ...] = (),
+        backup: bool = False,
     ) -> str:
-        """One request, one answer: text, or JSON matching `schema`. `fallbacks` answer when `model` is out of quota."""
+        """One request, one answer: text, or JSON matching `schema`. `fallbacks` answer when `model` is out of quota.
+
+        `backup` also allows BACKUP_MODEL as the last resort; leave it off for anything that is sent to people.
+        """
         messages = [{"role": "user", "content": user}]
         return await self._complete_chain(
-            model_chain(model, list(fallbacks)), system=system, messages=messages, effort="medium", max_tokens=16000, schema=schema
+            model_chain(model, list(fallbacks)),
+            backup=backup,
+            system=system,
+            messages=messages,
+            effort="medium",
+            max_tokens=16000,
+            schema=schema,
         )
 
     def slots(self, chain: list[str]) -> list[tuple[str, int]]:
@@ -334,11 +353,11 @@ class LLM:
                 last = e
         raise LLMError(f"Google Search through Gemini is unavailable{f' (last: {last})' if last else ''}", transient=True)
 
-    def _shortest_wait(self, chain: list[str]) -> float | None:
+    def _shortest_wait(self, slots: list[tuple[str, int]]) -> float | None:
         """Seconds until the first usable model wakes up, if that is soon enough to wait for."""
         now = datetime.now(timezone.utc)
         waits = []
-        for model, key in self.slots(chain):
+        for model, key in slots:
             if self.model_problem(model):
                 continue
             wakes = [self._resting[r] for r in self._rest_names(model, key) if r in self._resting and self._resting[r] > now]
@@ -346,7 +365,7 @@ class LLM:
                 waits.append((max(wakes) - now).total_seconds())
         return min(waits) + 0.5 if waits and min(waits) <= MAX_WAIT_SECONDS else None
 
-    async def _complete_chain(self, chain: list[str], **kwargs) -> str:
+    async def _complete_chain(self, chain: list[str], backup: bool = False, **kwargs) -> str:
         """Ask each usable model in turn until one answers.
 
         Quota and overload errors rest that model on that key; a rejected key or an unknown model rests that key
@@ -354,8 +373,12 @@ class LLM:
         """
         last: LLMError | None = None
         chain = [*chain, *(m for m in AUTO_FALLBACKS if m not in chain and not self.model_problem(m))]
+        slots = self.slots(chain)
+        chosen = len(slots)
+        if backup:
+            slots += [(BACKUP_MODEL, key) for key in range(len(self._gemini)) if (BACKUP_MODEL, key) not in slots]
         for attempt in range(MAX_WAITS + 1):
-            for model, key in self.slots(chain):
+            for index, (model, key) in enumerate(slots):
                 now = datetime.now(timezone.utc)
                 if self.model_problem(model) or any(self._resting.get(r, now) > now for r in self._rest_names(model, key)):
                     continue
@@ -363,11 +386,14 @@ class LLM:
                     return await self._complete(model=model, key=key, **kwargs)
                 except LLMError as e:
                     if not (e.transient or e.skip):
-                        raise
+                        if index < chosen:
+                            raise
+                        # The backup's own trouble must not turn "out of quota, try later" into a failed job.
+                        e = LLMError(str(e), skip="model")
                     self._rest(e, model, key)
                     last = e
             # Everything is resting. A rate limit of a few seconds (Groq's tokens per minute) is worth waiting out.
-            if attempt < MAX_WAITS and (wait := self._shortest_wait(chain)) is not None:
+            if attempt < MAX_WAITS and (wait := self._shortest_wait(slots)) is not None:
                 await asyncio.sleep(wait)
                 continue
             break
@@ -523,6 +549,7 @@ class LLM:
         user = "\n\n".join(p for p in (profile_block(profile), job_block(project, s)) if p)
         raw = await self._complete_chain(
             model_chain(s.selection_model, s.selection_fallback_models),
+            backup=True,
             system=system,
             messages=[{"role": "user", "content": user}],
             effort="low",

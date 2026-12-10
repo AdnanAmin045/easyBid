@@ -4,7 +4,7 @@ import pytest
 from google.genai import errors as genai_errors
 
 from app.config import Env
-from app.services.llm import GEMINI_LADDER, LLM, LLMError, gemini_error, until_quota_reset
+from app.services.llm import BACKUP_MODEL, GEMINI_LADDER, LLM, LLMError, gemini_error, until_quota_reset
 
 
 def api_error(code: int, message: str, details: list | None = None) -> LLMError:
@@ -107,6 +107,42 @@ async def test_a_refusal_still_stops_the_chain():
     with pytest.raises(LLMError) as e:
         await llm._complete_chain(["gemini-flash-latest"], system="", messages=[])
     assert not e.value.transient
+
+
+async def test_the_backup_answers_only_when_asked_for_and_after_everything_else():
+    llm = LLM("", ["k1", "k2"])
+    calls = []
+
+    async def only_backup_has_quota(*, model, key, **kwargs):
+        calls.append((model, key))
+        if model != BACKUP_MODEL:
+            raise LLMError("Gemini API error 429", transient=True)
+        return "read by the backup"
+
+    llm._complete = only_backup_has_quota
+    assert await llm.complete(model="gemini-flash-latest", system="", user="", backup=True) == "read by the backup"
+    assert calls[-1] == (BACKUP_MODEL, 0) and len(calls) == 2 * len(GEMINI_LADDER) + 1
+
+    # Writing never asks it.
+    calls.clear()
+    llm._resting = {}
+    with pytest.raises(LLMError):
+        await llm.complete(model="gemini-flash-latest", system="", user="")
+    assert all(model != BACKUP_MODEL for model, _ in calls)
+
+
+async def test_a_broken_backup_still_means_try_again_later():
+    llm = LLM("", ["k1"])
+
+    async def fail(*, model, key, **kwargs):
+        if model == BACKUP_MODEL:
+            raise LLMError("Gemini API error 400")
+        raise LLMError("Gemini API error 429", transient=True)
+
+    llm._complete = fail
+    with pytest.raises(LLMError) as e:
+        await llm.complete(model="gemini-flash-latest", system="", user="", backup=True)
+    assert e.value.transient
 
 
 def test_gemini_errors_say_how_long_to_rest():
