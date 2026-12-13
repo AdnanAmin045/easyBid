@@ -420,8 +420,10 @@ async def _claim_followup(
     steps = campaign.followups or []
     sheet_days = campaign.sheet_followup_days or DEFAULT_SHEET_DAYS
     soonest = min([step["days"] for step in steps] + sheet_days)
-    rows = await session.scalars(
-        select(Recipient)
+    # Most of these are not due yet and are read again every tick: only what decides that is read (the rest of the
+    # row is egress the database bills), and the one picked is then read in full.
+    rows = await session.execute(
+        select(Recipient.id, Recipient.last_contact_at, Recipient.followups_sent, Recipient.followup_bodies, Recipient.gmail_account_id)
         .where(
             Recipient.campaign_id == campaign.id,
             Recipient.status == RecipientStatus.SENT,
@@ -434,13 +436,14 @@ async def _claim_followup(
         .limit(50)
         .with_for_update(skip_locked=True)
     )
-    for recipient in rows:
-        step = recipient.followups_sent
-        if recipient.last_contact_at + timedelta(days=followup_plan(campaign, recipient, step)["days"]) <= now:
-            if recipient.gmail_account_id not in (None, gated_account_id) and await account_reason(
-                session, recipient.gmail_account_id, now, s
+    for row in rows.all():
+        step = row.followups_sent
+        if row.last_contact_at + timedelta(days=followup_plan(campaign, row, step)["days"]) <= now:
+            if row.gmail_account_id not in (None, gated_account_id) and await account_reason(
+                session, row.gmail_account_id, now, s
             ):
                 continue
+            recipient = await session.get(Recipient, row.id)  # locked by the query above
             recipient.status = RecipientStatus.SENDING
             return recipient, step
     return None
