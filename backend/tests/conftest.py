@@ -143,6 +143,7 @@ async def sv(fake_freelancer):
     async with engine.begin() as conn:
         tables = ", ".join(Base.metadata.tables)
         await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
+    store.clear_config_cache()
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     client = FreelancerClient("test-token", "https://fl.test/api", transport=httpx.MockTransport(fake_freelancer.handler))
     services = Services(sessions=sessions, freelancer=client, llm=FakeLLM(), notifier=Notifier("", ""))
