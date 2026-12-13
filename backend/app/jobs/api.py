@@ -557,7 +557,11 @@ async def send_application(
         raise HTTPException(409, "Connect Gmail in Email settings first")
     if await sent_today(session, account.id) >= s.daily_send_limit:
         raise HTTPException(409, f"Daily send limit reached ({s.daily_send_limit}). It resets at 00:00 UTC.")
-    problem = email_problem(application.subject, application.body, s)
+    # The mailbox's own limit counts everything it sent, campaigns included.
+    limit, now = (await outreach_engine.outreach_settings(session)).daily_limit, utcnow()
+    if await outreach_engine.delivered_since(session, now - timedelta(hours=24), now, account_id=account.id) >= limit:
+        raise HTTPException(409, f"Daily limit of {account.email} reached ({limit} emails in 24 hours, campaigns included).")
+    problem =email_problem(application.subject, application.body, s)
     if problem:
         raise HTTPException(422, f"The email needs fixing, it is {problem}")
     check = await extraction.check_email(application.to_email, js.lookup)

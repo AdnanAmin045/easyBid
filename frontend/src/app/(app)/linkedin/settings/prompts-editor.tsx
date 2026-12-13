@@ -6,7 +6,7 @@ import type { LinkedInDefaults, LinkedInPillar, LinkedInPrompts, LinkedInSetting
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
-type TextKey = "writer_style" | "planner_guidance" | "poster_guidance";
+type TextKey = "writer_style" | "planner_guidance";
 
 const TEXTS: { key: TextKey; label: string; hint: string; rows: number }[] = [
   {
@@ -20,12 +20,6 @@ const TEXTS: { key: TextKey; label: string; hint: string; rows: number }[] = [
     label: "How the best topic is chosen",
     hint: "What a good idea must be. The planner proposes ideas by these rules and the first one is written.",
     rows: 8,
-  },
-  {
-    key: "poster_guidance",
-    label: "How posters are decided",
-    hint: "When a poster is used and which layout fits which idea.",
-    rows: 9,
   },
 ];
 

@@ -6,12 +6,12 @@ rule is a unique constraint in the database.
 
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import undefer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_env
@@ -20,7 +20,6 @@ from app.jobs.gmail import GmailError
 from app.linkedin import content
 from app.linkedin.client import LinkedInClient, LinkedInError
 from app.linkedin.models import COMPANY, PERSONAL, TARGETS, LinkedInAccount, LinkedInConfig, LinkedInPost, PostStatus
-from app.linkedin.poster import Brand, render_poster
 from app.linkedin.schemas import LinkedInSettings
 from app.models import utcnow
 from app.services.llm import LLM, LLMError
@@ -50,26 +49,6 @@ async def get_config(session: AsyncSession) -> tuple[LinkedInSettings, LinkedInC
         session.add(row)
         await session.flush()
     return LinkedInSettings.model_validate(row.data or {}), row
-
-
-DEFAULT_LOGO = Path(__file__).resolve().parents[2] / "assets" / "codevryn-logo.png"
-
-
-def brand_of(s: LinkedInSettings, row: LinkedInConfig, target: str = COMPANY, person: str = "") -> Brand:
-    """How a poster looks. The company's: its logo (the one uploaded in the settings, else the Codevryn logo that ships with the
-    server), its website and colours. The person's: no logo and no website, their own colours, round avatar, name and what they do."""
-    if target == PERSONAL:
-        return Brand(
-            name=(s.personal_name or person).strip(), website="", primary=s.personal_primary, accent=s.personal_accent, logo=None,
-            style="personal", tagline=s.personal_title,
-        )
-    logo = row.logo or (DEFAULT_LOGO.read_bytes() if DEFAULT_LOGO.exists() else None)
-    return Brand(name=s.brand_name, website=s.website, primary=s.brand_primary, accent=s.brand_accent, logo=logo)
-
-
-async def brand_for(session: AsyncSession, target: str, s: LinkedInSettings, row: LinkedInConfig) -> Brand:
-    account = await session.scalar(select(LinkedInAccount).where(LinkedInAccount.target == PERSONAL)) if target == PERSONAL else None
-    return brand_of(s, row, target, account.name if account else "")
 
 
 def local_now(s: LinkedInSettings) -> datetime:
@@ -103,12 +82,10 @@ async def create_draft(
 ) -> LinkedInPost:
     """Write one post for `target` and save it. The day's first post goes out at the usual time, later ones soon after approval."""
     ts = s.for_target(target)
-    brand = await brand_for(session, target, s, row)
-    made = await content.generate_post(svc.llm, session, target, s, day, brief, brand)
+    made = await content.generate_post(svc.llm, session, target, s, day, brief)
     if slot is None:
         taken = set(await session.scalars(select(LinkedInPost.slot).where(LinkedInPost.target == target, LinkedInPost.post_date == day)))
         slot = next(i for i in range(100) if i not in taken)
-    poster = render_poster(made.poster_spec, brand) if made.poster_spec else None
     account = await session.scalar(select(LinkedInAccount).where(LinkedInAccount.target == target))
     when = at_local(day, ts.post_time, s)
     if slot > 0 or when < utcnow():
@@ -116,7 +93,7 @@ async def create_draft(
     ready = ts.auto_approve and usable(account) and bool(author_for(target, account, s))
     post = LinkedInPost(
         target=target, post_date=day, slot=slot, pillar=made.pillar, topic=made.topic, text=made.text, first_comment=ts.first_comment,
-        poster_spec=made.poster_spec, poster=poster, alt_text=made.alt_text, signals=made.signals,
+        signals=made.signals,
         status=PostStatus.APPROVED if ready else PostStatus.DRAFT, scheduled_for=when,
     )
     session.add(post)
@@ -177,7 +154,7 @@ async def publish(svc: LinkedInServices, post_id: int) -> LinkedInPost:
         await session.commit()
         if claimed.rowcount != 1:
             raise LinkedInError("This post is not approved, or is already being posted")
-        post = await session.get(LinkedInPost, post_id)
+        post = await session.get(LinkedInPost, post_id, options=[undefer(LinkedInPost.image)])
         s, _ = await get_config(session)
         account = await session.scalar(select(LinkedInAccount).where(LinkedInAccount.target == post.target))
         try:
@@ -187,7 +164,7 @@ async def publish(svc: LinkedInServices, post_id: int) -> LinkedInPost:
             if not author:
                 raise LinkedInError("The company page id is not set. Add it in the LinkedIn settings.")
             token = token_of(account)
-            image = await svc.client.upload_image(token, author, post.poster) if post.poster else None
+            image = await svc.client.upload_image(token, author, post.image) if post.image else None
             urn = await svc.client.publish(token, author, post.text, s.mentions, image, post.alt_text)
             post.status, post.linkedin_urn, post.posted_at, post.error = PostStatus.POSTED, urn, utcnow(), ""
             await session.commit()

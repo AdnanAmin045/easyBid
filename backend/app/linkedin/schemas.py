@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Target = Literal["personal", "company"]
-HEX = r"^#[0-9a-fA-F]{6}$"
 # The recommended posting days, Monday = 0: two posts a week on the days LinkedIn reach is highest.
 TWICE_A_WEEK = (1, 3)
 
@@ -35,8 +34,6 @@ class TargetSettings(BaseModel):
     audience: str = Field("", max_length=500)
     # Posted as the first comment right after the post, for example "Book a free 20-minute call: https://..."
     first_comment: str = Field("", max_length=1000)
-    # auto: a poster when the topic suits one; always; never
-    poster: Literal["auto", "always", "never"] = "auto"
     # Topics to avoid or to push; free text read by the writer.
     notes: str = Field("", max_length=1500)
 
@@ -66,7 +63,6 @@ def personal_defaults() -> TargetSettings:
         notes="Stay on web and software engineering, AI features, performance and delivery. No politics, religion, layoff gossip or attacks on named people "
         "or companies. Never reveal a client's confidential details. Prefer concrete engineering detail over motivational talk. End with a real question "
         "that a founder or engineer can answer in one line.",
-        poster="auto",
     )
 
 
@@ -83,7 +79,6 @@ def company_defaults() -> TargetSettings:
         first_comment="Planning a build or need a second opinion? Tell us about it: https://codevryn.com/contact",
         notes="Cover only the services and technologies on the website. No invented client names, results or prices. No politics or gossip. Never criticise "
         "competitors by name. End with a question or an open invitation to talk, not a hard sell.",
-        poster="auto",
     )
 
 
@@ -102,7 +97,6 @@ class PromptSettings(BaseModel):
 
     writer_style: str = Field("", max_length=6000)
     planner_guidance: str = Field("", max_length=4000)
-    poster_guidance: str = Field("", max_length=4000)
     # Seven rows, Monday first, or none for the recommended week.
     personal_pillars: list[Pillar] = Field(default_factory=list, max_length=7)
     company_pillars: list[Pillar] = Field(default_factory=list, max_length=7)
@@ -126,7 +120,6 @@ class LinkedInSettings(BaseModel):
     # so adding GROQ_API_KEY (free) is all it takes to make "groq/..." work.
     fallback_models: list[str] = Field(default_factory=lambda: ["groq/openai/gpt-oss-120b"], max_length=4)
     brand_name: str = Field("Codevryn", max_length=60)
-    website: str = Field("", max_length=120)
     # Read for what the company does and offers: company posts may state anything that is on it.
     website_url: str = Field("https://codevryn.com", max_length=200)
     # The fields to watch. Each day the web is searched for what happened in them, and the posts are about that.
@@ -139,14 +132,6 @@ class LinkedInSettings(BaseModel):
         ],
         max_length=6,
     )
-    brand_primary: str = Field("#F5F8FC", pattern=HEX)
-    brand_accent: str = Field("#1E3A5F", pattern=HEX)
-    # Posters of the personal profile look different from the company's: no logo, no website, just the person.
-    # Blank name: the name of the connected LinkedIn account.
-    personal_name: str = Field("", max_length=80)
-    personal_title: str = Field("Full-stack developer", max_length=60)
-    personal_primary: str = Field("#0D1117", pattern=HEX)
-    personal_accent: str = Field("#F59E0B", pattern=HEX)
     # Names the writer may tag with @Name, and the LinkedIn URN each one stands for. LinkedIn only turns a name
     # into a link when it matches the page's name exactly; people cannot be tagged through the API.
     mentions: dict[str, str] = Field(default_factory=dict)
@@ -192,23 +177,6 @@ class LinkedInSettings(BaseModel):
         return self.personal if target == "personal" else self.company
 
 
-class PosterPoint(BaseModel):
-    title: str = Field("", max_length=70)
-    text: str = Field("", max_length=140)
-
-
-class PosterSpec(BaseModel):
-    template: Literal["points", "stat", "statement", "compare", "checklist", "flow", "grid"] = "points"
-    kicker: str = Field("", max_length=26)
-    headline: str = Field("", max_length=110)
-    points: list[PosterPoint] = Field(default_factory=list, max_length=5)
-    stat: str = Field("", max_length=14)
-    stat_label: str = Field("", max_length=110)
-    caption: str = Field("", max_length=200)
-    footer: str = Field("", max_length=40)
-    aside: str = Field("", max_length=40)  # a handwritten note in the author's voice
-
-
 class PostOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -220,8 +188,7 @@ class PostOut(BaseModel):
     topic: str
     text: str
     first_comment: str
-    poster_spec: dict | None
-    has_poster: bool
+    has_image: bool
     alt_text: str
     signals: dict
     status: str
@@ -231,6 +198,7 @@ class PostOut(BaseModel):
     linkedin_url: str
     error: str
     created_at: datetime
+    updated_at: datetime | None = None  # the image's address carries it, so a replaced image is fetched again
 
 
 class PostPatch(BaseModel):
@@ -239,9 +207,8 @@ class PostPatch(BaseModel):
     topic: str | None = Field(None, max_length=300)
     alt_text: str | None = Field(None, max_length=500)
     scheduled_for: datetime | None = None
-    poster_spec: PosterSpec | None = None
-    # Take the poster off the post
-    remove_poster: bool = False
+    # Take the image off the post
+    remove_image: bool = False
 
 
 class GenerateIn(BaseModel):

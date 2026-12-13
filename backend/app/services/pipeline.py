@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import load_only, raiseload, selectinload
 
 from app.models import ProfileItem, Project, ProjectStatus, Prompt, Proposal, ProposalStatus, utcnow
 from app.schemas import AppSettings
@@ -403,7 +404,16 @@ async def sync_bids(sv: Services) -> int:
         since = utcnow() - timedelta(days=30)
         proposals = list(
             await session.scalars(
-                select(Proposal).where(
+                select(Proposal)
+                # Every 10 minutes for a month of bids: only what the check needs, not the proposal text and the
+                # whole project (the database's egress is billed).
+                .options(
+                    load_only(Proposal.id, Proposal.project_id, Proposal.freelancer_bid_id, Proposal.bid_status),
+                    selectinload(Proposal.project).options(
+                        load_only(Project.id, Project.title, Project.url), raiseload(Project.proposal)
+                    ),
+                )
+                .where(
                     Proposal.status == ProposalStatus.SENT,
                     Proposal.freelancer_bid_id.is_not(None),
                     Proposal.sent_at >= since,

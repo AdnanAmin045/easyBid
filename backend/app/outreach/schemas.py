@@ -240,14 +240,28 @@ class ImportIn(BaseModel):
     text: str = Field(min_length=3, max_length=3_000_000)
     # Hold back addresses written to recently (see settings) instead of adding them as pending.
     skip_recent: bool = True
-    # Look up each domain's mail server and hold back the ones that cannot receive mail.
-    check_domains: bool = True
 
 
 class RejectedRow(BaseModel):
     line: int
     value: str
     reason: str
+
+
+class RemovedRecipient(BaseModel):
+    campaign_id: int
+    campaign: str
+    email: str
+    reason: str
+
+
+class ValidateOut(BaseModel):
+    """What checking the waiting addresses found: the ones that would bounce are removed, the rest stay in the queue."""
+
+    checked: int
+    removed: int
+    unverified: int  # the domain could not be looked up now; checked again right before sending
+    removed_list: list[RemovedRecipient]
 
 
 class ImportOut(BaseModel):
@@ -388,3 +402,63 @@ class ReplySummary(BaseModel):
     needs_human: int
     failed: int
     sent_24h: int
+
+
+# --- leads -------------------------------------------------------------------------
+
+LeadStageName = Literal["new", "interested", "meeting", "proposal", "won", "lost"]
+
+
+class LeadOut(BaseModel):
+    """Someone who answered a campaign, and where the conversation stands."""
+
+    id: int  # the recipient's id
+    campaign_id: int
+    campaign_name: str
+    email: str
+    name: str
+    company: str
+    stage: str
+    stage_by: str
+    stage_at: datetime | None
+    notes: str
+    value: float | None
+    last_reply_at: datetime | None
+    remind_at: datetime | None
+    reminder_due: bool
+    gmail_thread_id: str | None
+    # Their latest message, what the assistant read in it, and whether an answer is waiting for you.
+    last_message: str = ""
+    last_intent: str = ""
+    open_replies: int = 0
+
+
+class LeadMessage(BaseModel):
+    direction: str  # in: they wrote it. out: you did.
+    from_email: str
+    subject: str
+    body: str
+    at: datetime
+    reply_id: int | None = None
+    status: str = ""
+
+
+class LeadDetail(LeadOut):
+    first_subject: str
+    first_sent_at: datetime | None
+    messages: list[LeadMessage]
+
+
+class LeadPatch(BaseModel):
+    stage: LeadStageName | None = None
+    notes: str | None = Field(None, max_length=10000)
+    value: float | None = Field(None, ge=0, le=100_000_000)
+    remind_at: datetime | None = None
+
+
+class LeadSummary(BaseModel):
+    counts: dict[str, int]
+    active: int
+    due: int  # reminders that are due now
+    pipeline_value: float  # what the open leads are worth
+    won_value: float

@@ -41,14 +41,12 @@ class LinkedInAccount(Base):
 
 
 class LinkedInConfig(Base):
-    """One row (id 1): the settings JSON and the logo used on posters."""
+    """One row (id 1): the settings JSON."""
 
     __tablename__ = "linkedin_config"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     data: Mapped[dict] = mapped_column(JSONB, default=dict)
-    logo: Mapped[bytes | None] = mapped_column(LargeBinary)
-    logo_type: Mapped[str] = mapped_column(String(50), default="")
 
 
 class LinkedInPost(Base):
@@ -67,9 +65,12 @@ class LinkedInPost(Base):
     topic: Mapped[str] = mapped_column(String(300), default="")
     text: Mapped[str] = mapped_column(Text, default="")
     first_comment: Mapped[str] = mapped_column(Text, default="")
-    poster_spec: Mapped[dict | None] = mapped_column(JSONB)
-    poster: Mapped[bytes | None] = mapped_column(LargeBinary)
-    alt_text: Mapped[str] = mapped_column(String(500), default="")
+    # An image you designed yourself and attached to the post; it goes out with it. None: a text post.
+    # Deferred: an image is a megabyte or more, and every byte read counts against the database's egress, so it is
+    # loaded only where it is sent (the image endpoint, publishing). image_type tells whether there is one.
+    image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    image_type: Mapped[str] = mapped_column(String(20), default="")
+    alt_text: Mapped[str] = mapped_column(String(500), default="")  # describes the image for screen readers
     signals: Mapped[dict] = mapped_column(JSONB, default=dict)  # what the topic was chosen from
     status: Mapped[str] = mapped_column(String(10), default=PostStatus.DRAFT, index=True)
     scheduled_for: Mapped[datetime | None] = mapped_column(UTCDateTime)

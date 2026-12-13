@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Button, Card, Field, Input, Loading, Notice, PageHeader, Select, Textarea } from "@/components/ui";
-import { api, apiUpload, useApi, useBlobUrl, type LinkedInDefaults, type LinkedInOverview, type LinkedInSettings, type LinkedInTargetSettings } from "@/lib/api";
+import { api, useApi, type LinkedInDefaults, type LinkedInOverview, type LinkedInSettings, type LinkedInTargetSettings } from "@/lib/api";
 import { PromptsEditor } from "./prompts-editor";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -90,13 +90,6 @@ function TargetForm({ title, subtitle, t, generate, zone, onChange }: { title: s
           <Field label="Post time (24h, your time zone)">
             <Input value={t.post_time} maxLength={5} onChange={(e) => set({ post_time: e.target.value })} />
           </Field>
-          <Field label="Poster">
-            <Select value={t.poster} onChange={(e) => set({ poster: e.target.value as LinkedInTargetSettings["poster"] })}>
-              <option value="auto">When the topic suits one</option>
-              <option value="always">Every post</option>
-              <option value="never">Never</option>
-            </Select>
-          </Field>
           <Field label="Days">
             <div className="flex flex-wrap gap-1.5">
               {DAYS.map((d, i) => (
@@ -138,16 +131,14 @@ function Form({ initial, defaults, reload }: { initial: LinkedInSettings; defaul
   const [mentions, setMentions] = useState(Object.entries(initial.mentions).map(([k, v]) => `${k} = ${v}`).join("\n"));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: "red" | "green"; text: string } | null>(null);
-  const [logoVersion, setLogoVersion] = useState(0);
   const [reading, setReading] = useState(false);
   const [siteInfo, setSiteInfo] = useState("");
-  const logo = useBlobUrl("/linkedin/logo", logoVersion);
 
-  // The recommended settings, keeping what only you can know: the pages it may tag, the company page id and your name.
+  // The recommended settings, keeping what only you can know: the pages it may tag and the company page id.
   function applyRecommended() {
-    if (!confirm("Replace every setting on this page with the recommended ones? Your page id, tagged pages and name are kept. Nothing is saved until you press Save.")) return;
+    if (!confirm("Replace every setting on this page with the recommended ones? Your page id and tagged pages are kept. Nothing is saved until you press Save.")) return;
     const d = defaults.settings;
-    setS({ ...d, mentions: s.mentions, company_page_id: s.company_page_id, personal_name: s.personal_name });
+    setS({ ...d, mentions: s.mentions, company_page_id: s.company_page_id });
     setMessage({ tone: "green", text: "Recommended settings are in the form. Press Save to keep them." });
   }
 
@@ -188,56 +179,13 @@ function Form({ initial, defaults, reload }: { initial: LinkedInSettings; defaul
     setBusy(false);
   }
 
-  async function upload(file: File | undefined) {
-    if (!file) return;
-    try {
-      await apiUpload("/linkedin/logo", file);
-      setLogoVersion((v) => v + 1);
-      setMessage({ tone: "green", text: "Logo uploaded. New posters use it." });
-    } catch (e) {
-      setMessage({ tone: "red", text: (e as Error).message });
-    }
-  }
-
-  async function removeLogo() {
-    await api("/linkedin/logo", { method: "DELETE" });
-    setLogoVersion((v) => v + 1);
-  }
-
   return (
     <div className="space-y-6">
       <Card title="Brand and schedule">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Brand name (on posters)">
+          <Field label="Brand name" hint="The company's name, as the writer refers to it.">
             <Input value={s.brand_name} maxLength={60} onChange={(e) => setS({ ...s, brand_name: e.target.value })} />
           </Field>
-          <Field label="Website (on posters)">
-            <Input value={s.website} maxLength={120} placeholder="codevryn.com" onChange={(e) => setS({ ...s, website: e.target.value })} />
-          </Field>
-          <Field label="Poster background">
-            <div className="flex items-center gap-2">
-              <input type="color" value={s.brand_primary} onChange={(e) => setS({ ...s, brand_primary: e.target.value })} className="h-9 w-12 rounded border border-stone-300" />
-              <Input value={s.brand_primary} maxLength={7} onChange={(e) => setS({ ...s, brand_primary: e.target.value })} />
-            </div>
-          </Field>
-          <Field label="Accent colour">
-            <div className="flex items-center gap-2">
-              <input type="color" value={s.brand_accent} onChange={(e) => setS({ ...s, brand_accent: e.target.value })} className="h-9 w-12 rounded border border-stone-300" />
-              <Input value={s.brand_accent} maxLength={7} onChange={(e) => setS({ ...s, brand_accent: e.target.value })} />
-            </div>
-          </Field>
-          <div className="sm:col-span-2">
-            <Field label="Logo" hint="PNG with a transparent background looks best. Without one, posters show the first letter of the brand name.">
-              <div className="flex items-center gap-3">
-                {logo && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={logo} alt="Logo" className="h-12 max-w-48 rounded bg-stone-800 p-1.5 object-contain" />
-                )}
-                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => upload(e.target.files?.[0])} className="text-sm" />
-                {logo && <Button onClick={removeLogo}>Remove</Button>}
-              </div>
-            </Field>
-          </div>
           <Field label="Time zone" hint="Post times and the daily draft follow this, e.g. Asia/Karachi or America/New_York.">
             <Input value={s.timezone} onChange={(e) => setS({ ...s, timezone: e.target.value })} />
           </Field>
@@ -283,36 +231,11 @@ function Form({ initial, defaults, reload }: { initial: LinkedInSettings; defaul
           <div className="sm:col-span-2">
             <Check
               label="Write drafts even when a profile is not connected"
-              hint="So you can copy the text and poster and post by hand, for example for the company page while LinkedIn reviews its API access."
+              hint="So you can copy the text and post it by hand, for example for the company page while LinkedIn reviews its API access."
               checked={s.draft_without_connection}
               onChange={(v) => setS({ ...s, draft_without_connection: v })}
             />
           </div>
-        </div>
-      </Card>
-      <Card title="Personal profile posters">
-        <p className="mb-4 text-sm text-stone-500">
-          Posters for your own profile look different from the company&apos;s: no logo and no website, just you. They are there to inform and start a conversation, not to advertise.
-        </p>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Your name on posters" hint="Leave blank to use the name of the connected LinkedIn account.">
-            <Input value={s.personal_name} maxLength={80} onChange={(e) => setS({ ...s, personal_name: e.target.value })} />
-          </Field>
-          <Field label="What you do (under your name)">
-            <Input value={s.personal_title} maxLength={60} onChange={(e) => setS({ ...s, personal_title: e.target.value })} />
-          </Field>
-          <Field label="Poster background">
-            <div className="flex items-center gap-2">
-              <input type="color" value={s.personal_primary} onChange={(e) => setS({ ...s, personal_primary: e.target.value })} className="h-9 w-12 rounded border border-stone-300" />
-              <Input value={s.personal_primary} maxLength={7} onChange={(e) => setS({ ...s, personal_primary: e.target.value })} />
-            </div>
-          </Field>
-          <Field label="Accent colour">
-            <div className="flex items-center gap-2">
-              <input type="color" value={s.personal_accent} onChange={(e) => setS({ ...s, personal_accent: e.target.value })} className="h-9 w-12 rounded border border-stone-300" />
-              <Input value={s.personal_accent} maxLength={7} onChange={(e) => setS({ ...s, personal_accent: e.target.value })} />
-            </div>
-          </Field>
         </div>
       </Card>
       <TargetForm
@@ -341,7 +264,7 @@ export default function LinkedInSettingsPage() {
   const defaults = useApi<LinkedInDefaults>("/linkedin/settings/defaults");
   return (
     <>
-      <PageHeader title="LinkedIn settings" subtitle="How each profile sounds, when it posts, how topics are chosen and what its posters look like." />
+      <PageHeader title="LinkedIn settings" subtitle="How each profile sounds, when it posts and how topics are chosen." />
       <Notice>{overview.error || defaults.error}</Notice>
       {overview.loading || defaults.loading || !overview.data || !defaults.data ? (
         <Loading />
