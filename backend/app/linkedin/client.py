@@ -1,4 +1,4 @@
-"""LinkedIn's REST API: connecting an account with OAuth, uploading a poster and publishing a post.
+"""LinkedIn's REST API: connecting an account with OAuth, uploading an image and publishing a post.
 
 Personal profile: the "Share on LinkedIn" product (scope w_member_social), plus "Sign In with LinkedIn using
 OpenID Connect" to learn the member's id.
@@ -183,19 +183,19 @@ class LinkedInClient:
         return f"urn:li:person:{body['sub']}", body.get("name") or f"{body.get('given_name', '')} {body.get('family_name', '')}".strip()
 
     async def upload_image(self, token: str, owner: str, data: bytes) -> str:
-        """Upload a poster and return its image URN."""
+        """Upload the post's image and return its image URN."""
         try:
             res = await self._http.post(
                 f"{API}/rest/images?action=initializeUpload", headers=self._headers(token), json={"initializeUploadRequest": {"owner": owner}}
             )
             if res.status_code >= 400:
-                raise self._fail(res, "preparing the poster upload")
+                raise self._fail(res, "preparing the image upload")
             value = res.json()["value"]
             up = await self._http.put(value["uploadUrl"], headers={"Authorization": f"Bearer {token}"}, content=data)
         except httpx.HTTPError as e:
-            raise LinkedInError(f"Could not upload the poster to LinkedIn: {e!r}", transient=True) from e
+            raise LinkedInError(f"Could not upload the image to LinkedIn: {e!r}", transient=True) from e
         if up.status_code >= 400:
-            raise self._fail(up, "uploading the poster")
+            raise self._fail(up, "uploading the image")
         return value["image"]
 
     async def publish(self, token: str, author: str, text: str, mentions: dict[str, str], image: str | None = None, alt_text: str = "") -> str:
@@ -220,7 +220,7 @@ class LinkedInClient:
                 raise LinkedInError(
                     f"Outcome unknown: check the LinkedIn feed before posting this again ({e!r})", outcome_unknown=True
                 ) from e
-            # A poster that was just uploaded can take a moment to be usable.
+            # An image that was just uploaded can take a moment to be usable.
             if res.status_code in (404, 422) and image and attempt < 2:
                 await asyncio.sleep(3 * (attempt + 1))
                 continue

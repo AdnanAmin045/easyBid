@@ -1,5 +1,6 @@
-"""LinkedIn posting: the text format, the poster, the daily routine and the dashboard API."""
+"""LinkedIn posting: the text format, the daily routine, your own images and the dashboard API."""
 
+import io
 import json
 from datetime import timedelta
 
@@ -13,10 +14,9 @@ from app.config import get_env
 from app.db import get_session
 from app.linkedin import api as li_api
 from app.linkedin import client as li
-from app.linkedin import checks, content, engine, research, site
+from app.linkedin import checks, engine, research, site
 from app.linkedin.client import AppCredentials, LinkedInClient, to_commentary
-from app.linkedin.models import LinkedInAccount, LinkedInPost, PostStatus
-from app.linkedin.poster import Brand, render_poster
+from app.linkedin.models import LinkedInAccount, LinkedInPost
 from app.main import app
 from app.models import ProfileItem, utcnow
 from app.services.llm import LLMError
@@ -33,18 +33,6 @@ GOOD_POST = (
     "None of it is clever. It is the boring part that keeps an agent trusted, and trust is what clients actually pay for.\n\n"
     "What is the first thing you check before you let an automation talk to a customer?"
 )
-
-POSTER = {
-    "needed": True,
-    "template": "points",
-    "kicker": "AI agents",
-    "headline": "Three checks before an agent talks to customers",
-    "points": [{"title": "Replay real chats", "text": "Ten conversations, before launch."}, {"title": "Name an owner", "text": "One person fixes wrong answers."}],
-    "stat": "",
-    "stat_label": "",
-    "caption": "",
-}
-
 
 class FakeWriter:
     """Stands in for the language model: the research search, the planner and the writer."""
@@ -79,7 +67,7 @@ class FakeWriter:
         self.prompts.append(user)
         self.systems.append(system)
         data = self.replies.pop(0) if self.replies else {}
-        return json.dumps({"topic": "Upgrading to Next.js 17", "post": GOOD_POST, "hashtags": ["#NextJS", "WebDevelopment", "#bad tag!"], "alt_text": "Three checks", "poster": POSTER, **data})
+        return json.dumps({"topic": "Upgrading to Next.js 17", "post": GOOD_POST, "hashtags": ["#NextJS", "WebDevelopment", "#bad tag!"], **data})
 
 
 class FakeLinkedIn:
@@ -193,46 +181,10 @@ def test_posts_that_read_like_ai_or_break_the_rules_are_rejected():
     assert "@Bob" in checks.post_problem(GOOD_POST + " Ask @Bob.", ["Codevryn"])
     assert checks.post_problem(GOOD_POST + " @Codevryn", ["Codevryn"]) is None
     assert "emoji" in checks.post_problem(GOOD_POST + " 🚀🔥✅", [])
+    # Begging for reactions lowers reach, so it is rewritten.
+    for bait in ("Comment YES if you want the checklist.", "Follow for more tips like this.", "Like if you agree."):
+        assert checks.post_problem(GOOD_POST + "\n\n" + bait, []) is not None
     assert "—" not in checks.clean_post("One — two **bold** text")
-
-
-def test_posters_are_drawn_in_the_feed_size_with_and_without_a_logo(tmp_path):
-    logo = tmp_path / "logo.png"
-    Image.new("RGBA", (400, 120), (255, 0, 0, 255)).save(logo)
-    for brand in (Brand(), Brand(logo=logo.read_bytes(), primary="#FFFFFF", accent="#2563EB")):
-        for spec in (
-            {"template": "points", "headline": "Five things", "points": [{"title": f"Point {i}", "text": "Some detail " * 6} for i in range(5)]},
-            {"template": "stat", "stat": "38%", "stat_label": "of briefs name no budget", "caption": "From this week."},
-            {"template": "statement", "headline": "A very long sentence " * 8},
-        ):
-            png = render_poster(spec, brand)
-            assert Image.open(__import__("io").BytesIO(png)).size == (1080, 1350)
-
-
-def test_personal_posters_vary_in_colour_but_stay_readable_and_the_company_keeps_its_brand():
-    from app.linkedin import poster as pz
-
-    for bg, accent in pz.PERSONAL_THEMES:
-        base, acc = pz.rgb(bg, bg), pz.rgb(accent, accent)
-        text = (248, 250, 252) if pz.luminance(base) < 0.4 else (15, 23, 42)
-        assert pz.contrast(text, base) >= 7
-        assert pz.contrast(pz.readable_muted(text, base), base) >= 4.5
-        assert pz.contrast(acc, base) >= 4.5
-        assert pz.contrast(pz.on_color(acc), acc) >= 4.5
-    specs = [{"template": "points", "headline": f"Headline number {i}"} for i in range(30)]
-    assert len({pz.personal_theme(s) for s in specs}) > 5
-    assert pz.personal_theme(specs[0]) == pz.personal_theme(dict(specs[0]))  # redrawing a post keeps its look
-
-
-def test_a_poster_the_writer_cannot_fill_falls_back_to_one_that_works():
-    brand = Brand()
-    thin = {"needed": True, "template": "points", "headline": "Only a headline", "points": [{"title": "One", "text": ""}]}
-    assert checks.poster_from(thin, "auto", "Hook line", brand)["template"] == "statement"
-    assert checks.poster_from({"needed": False}, "auto", "Hook", brand) is None
-    assert checks.poster_from({"needed": True, **thin}, "never", "Hook", brand) is None
-    assert checks.poster_from({"needed": False}, "always", "Hook line here", brand)["headline"] == "Hook line here"
-    numbered = {"needed": True, "template": "points", "headline": "H", "points": [{"title": "1. First", "text": ""}, {"title": "2) Second", "text": ""}]}
-    assert [p["title"] for p in checks.poster_from(numbered, "auto", "x", brand)["points"]] == ["First", "Second"]
 
 
 # --- the daily routine and the dashboard --------------------------------------------
@@ -291,10 +243,14 @@ async def test_the_daily_post_is_written_once_from_research_and_waits_for_approv
     posts = (await http.get("/api/linkedin/posts")).json()
     assert len(posts) == 1 and writer.calls == 1 and writer.searches == 1
     post = posts[0]
-    assert post["status"] == "draft" and post["has_poster"] and post["pillar"]
+    # A text post: no image is made, you attach one you designed if you want.
+    assert post["status"] == "draft" and not post["has_image"] and post["pillar"]
     assert post["text"].endswith("#NextJS #WebDevelopment")  # the broken tag was dropped
     assert post["topic"] == "Upgrading to Next.js 17"
-    assert (await http.get(f"/api/linkedin/posts/{post['id']}/poster.png")).headers["content-type"] == "image/png"
+    assert (await http.get(f"/api/linkedin/posts/{post['id']}/image")).status_code == 404
+    assert "poster" not in writer.systems[0].lower() and "poster" not in writer.prompts[0].lower()
+    # The writer is told what makes people stop, read and comment.
+    assert "see more" in writer.systems[0] and "engagement bait" in writer.systems[0] and "No links in the post" in writer.systems[0]
     # Why this topic, and where it comes from, is kept with the post.
     assert post["signals"]["why_now"].startswith("Next.js release notes") and post["signals"]["sources"][0]["url"].startswith("https://vercel.com")
     # The planner and the writer saw the research, the profile and the website, and nothing from Freelancer.
@@ -347,15 +303,21 @@ async def test_the_website_text_can_be_read_again(li_client):
     assert "Cloud & DevOps" in (await http.get("/api/linkedin/site")).json()["text"]
 
 
-async def test_approve_edit_and_publish_with_the_poster(li_client, linkedin, sv):
+async def test_approve_edit_and_publish_with_your_own_image(li_client, linkedin, sv):
     http, svc = li_client
     await connect_personal(http)
     await settings_for(http, first_comment="Book a call: https://codevryn.com")
     post = (await http.post("/api/linkedin/posts/generate", json={"target": "personal", "brief": "testing agents"})).json()
     assert "testing agents" in svc.llm.prompts[0]
 
-    edited = (await http.patch(f"/api/linkedin/posts/{post['id']}", json={"text": "Edited (with brackets) and @Codevryn #Tag"})).json()
+    edited = (await http.patch(f"/api/linkedin/posts/{post['id']}", json={"text": "Edited (with brackets) and @Codevryn #Tag", "alt_text": "Three checks"})).json()
     assert edited["text"].startswith("Edited")
+    jpeg = io.BytesIO()
+    Image.new("RGB", (1080, 1350), (20, 40, 80)).save(jpeg, "JPEG")
+    up = await http.post(f"/api/linkedin/posts/{post['id']}/image", files={"file": ("design.jpg", jpeg.getvalue(), "image/jpeg")})
+    assert up.status_code == 200 and up.json()["has_image"]
+    got = await http.get(f"/api/linkedin/posts/{post['id']}/image")
+    assert got.headers["content-type"] == "image/jpeg" and got.content == jpeg.getvalue()  # sent exactly as designed
     approved = (await http.post(f"/api/linkedin/posts/{post['id']}/approve", json={})).json()
     assert approved["status"] == "approved"
 
@@ -427,7 +389,7 @@ async def test_a_bad_draft_is_rewritten_with_the_reason(li_client, writer):
 async def test_settings_are_validated(li_client):
     http, _ = li_client
     s = (await http.get("/api/linkedin/overview")).json()["settings"]
-    for change in ({"timezone": "Mars/Base"}, {"generate_time": "25:99"}, {"brand_accent": "blue"}, {"mentions": {"X": "not-a-urn"}}):
+    for change in ({"timezone": "Mars/Base"}, {"generate_time": "25:99"}, {"fields": []}, {"mentions": {"X": "not-a-urn"}}):
         assert (await http.put("/api/linkedin/settings", json={**s, **change})).status_code == 422
 
 
@@ -446,62 +408,6 @@ def test_made_up_statistics_and_stories_are_caught_but_given_facts_are_allowed()
     assert "we recently" in checks.fact_problem("We recently shipped an agent for a clinic.", FACTS)
     # The same story is fine when the owner's own facts say it happened.
     assert checks.fact_problem("A client told me their bot was broken.", FACTS + "\nA client told me their bot was broken.") is None
-    # The poster is held to the same rules.
-    bad = {"stat": "73%", "stat_label": "of buyers", "headline": "", "caption": "", "points": []}
-    assert "poster" in checks.poster_problem(bad, FACTS)
-    assert checks.poster_problem({"stat": "87%", "stat_label": "more n8n jobs", "headline": "", "caption": "", "points": []}, FACTS) is None
-
-
-def test_the_codevryn_logo_from_the_project_is_used_unchanged(tmp_path):
-    shipped = engine.DEFAULT_LOGO.read_bytes()
-    assert shipped == (engine.DEFAULT_LOGO.parents[2] / "frontend" / "public" / "logo-png.png").read_bytes()
-    s = engine.LinkedInSettings()
-    brand = engine.brand_of(s, engine.LinkedInConfig(id=1, data={}))
-    assert brand.logo == shipped and brand.accent == "#1E3A5F"
-    poster = Image.open(__import__("io").BytesIO(render_poster({"template": "statement", "headline": "Hello there"}, brand))).convert("RGB")
-    logo = Image.open(__import__("io").BytesIO(shipped)).convert("RGBA")
-    # The logo's own navy appears at the top left, pasted at its original colours.
-    navy = (0x1E, 0x3A, 0x5F)
-    region = poster.crop((72, 70, 72 + 277, 70 + 64))
-    close = sum(1 for p in region.getdata() if all(abs(p[i] - navy[i]) < 12 for i in range(3)))
-    assert close > 300
-    assert logo.size == (260, 60)
-
-
-def test_a_personal_poster_has_no_logo_no_website_and_no_company_name(tmp_path):
-    s = engine.LinkedInSettings(website="codevryn.com")
-    row = engine.LinkedInConfig(id=1, data={})
-    person = engine.brand_of(s, row, "personal", "Test Person")
-    company = engine.brand_of(s, row, "company")
-    assert person.logo is None and person.website == "" and person.style == "personal" and person.name == "Test Person"
-    assert person.accent != company.accent and company.logo is not None and company.website == "codevryn.com"
-    # A name typed in the settings wins over the LinkedIn account's.
-    assert engine.brand_of(engine.LinkedInSettings(personal_name="Typed Name"), row, "personal", "Account Name").name == "Typed Name"
-
-    assert "Codevryn" in checks.branding_problem({"headline": "Why Codevryn builds this way", "points": []}, ["Codevryn"])
-    assert "website" in checks.branding_problem({"headline": "See more at codevryn.com", "points": []}, [])
-    assert checks.branding_problem({"headline": "Review small pull requests", "points": [{"title": "Next.js", "text": "Ship daily"}]}, ["Codevryn"]) is None
-
-    # Both look different, and every layout draws at the feed size.
-    spec = {"template": "compare", "headline": "Better habits", "points": [{"title": "Big PRs", "text": "Small PRs"}, {"title": "Late review", "text": "Same-day review"}]}
-    sizes = set()
-    for brand in (person, company):
-        for template in ("points", "checklist", "compare", "stat", "statement"):
-            png = render_poster({**spec, "template": template, "stat": "42%", "stat_label": "of builds"}, brand)
-            sizes.add(Image.open(__import__("io").BytesIO(png)).size)
-    assert sizes == {(1080, 1350)}
-    assert render_poster(spec, person) != render_poster(spec, company)
-
-
-async def test_a_personal_poster_that_names_the_company_is_rewritten(li_client, writer):
-    http, svc = li_client
-    await connect_personal(http)
-    await settings_for(http)
-    branded = {**POSTER, "headline": "How Codevryn reviews code"}
-    writer.replies = [{"poster": branded}]
-    res = await http.post("/api/linkedin/posts/generate", json={"target": "personal"})
-    assert res.status_code == 200 and writer.calls == 2
-    assert "never names the company" in writer.prompts[1]
 
 
 async def test_recommended_settings_and_the_editable_instructions(li_client, writer):
@@ -520,7 +426,6 @@ async def test_recommended_settings_and_the_editable_instructions(li_client, wri
     s["prompts"] = {
         "writer_style": "- Open every post with the word BANANA.",
         "planner_guidance": "- Prefer topics about bananas.",
-        "poster_guidance": "",
         "personal_pillars": [{"name": f"Day{i}", "instruction": f"Instruction for day {i}"} for i in range(7)],
         "company_pillars": [],
     }
@@ -529,8 +434,8 @@ async def test_recommended_settings_and_the_editable_instructions(li_client, wri
     # The owner's instructions reach the writer and the planner, the weekday's row decides the pillar...
     assert "BANANA" in writer.systems[-1] and "bananas" in writer.plan_systems[-1]
     assert post["pillar"] == f"Day{weekday}" and f"Instruction for day {weekday}" in writer.prompts[-1]
-    # ...and the truth rules are there whatever the instructions say, with the built-in text for what was left blank.
-    assert "State as fact only" in writer.systems[-1] and "numbered points" in writer.systems[-1]
+    # ...and the truth rules are there whatever the instructions say.
+    assert "State as fact only" in writer.systems[-1]
 
     # A week with the wrong number of rows is refused.
     s["prompts"]["personal_pillars"] = s["prompts"]["personal_pillars"][:3]
@@ -561,14 +466,39 @@ async def test_post_times_are_validated_so_a_post_never_goes_out_before_its_draf
     assert (await http.get("/api/linkedin/overview")).json()["warnings"] == []
 
 
-def test_the_personal_poster_colours_are_readable():
-    from app.linkedin.poster import contrast, readable_muted, rgb
+async def test_a_text_post_goes_out_without_an_image(li_client, linkedin):
+    http, svc = li_client
+    await connect_personal(http)
+    await settings_for(http)
+    post = (await http.post("/api/linkedin/posts/generate", json={"target": "personal"})).json()
+    done = (await http.post(f"/api/linkedin/posts/{post['id']}/post-now")).json()
+    assert done["status"] == "posted"
+    assert "content" not in linkedin.bodies("/rest/posts")[0] and linkedin.bodies("/rest/images") == []
 
-    s = engine.LinkedInSettings()
-    bg, accent, text = rgb(s.personal_primary, "#000000"), rgb(s.personal_accent, "#000000"), (248, 250, 252)
-    assert contrast(text, bg) >= 7 and contrast(readable_muted(text, bg), bg) >= 4.5 and contrast(accent, bg) >= 3
-    # Whatever colours are chosen, the small print stays readable.
-    for hexcode in ("#1E293B", "#334155", "#0B3D2E", "#FFFFFF", "#E2E8F0"):
-        base = rgb(hexcode, "#000000")
-        ink = (248, 250, 252) if sum(base) < 380 else (15, 23, 42)
-        assert contrast(readable_muted(ink, base), base) >= 4.5
+
+async def test_your_image_is_checked_converted_when_needed_and_can_be_removed(li_client):
+    http, _ = li_client
+    await connect_personal(http)
+    await settings_for(http)
+    post = (await http.post("/api/linkedin/posts/generate", json={"target": "personal"})).json()
+    url = f"/api/linkedin/posts/{post['id']}/image"
+
+    assert (await http.post(url, files={"file": ("notes.txt", b"not an image", "text/plain")})).status_code == 415
+    webp = io.BytesIO()
+    Image.new("RGBA", (600, 600), (255, 0, 0, 128)).save(webp, "WEBP")
+    assert (await http.post(url, files={"file": ("design.webp", webp.getvalue(), "image/webp")})).status_code == 200
+    got = await http.get(url)
+    assert got.headers["content-type"] == "image/png" and Image.open(io.BytesIO(got.content)).size == (600, 600)
+
+    # A new upload replaces it; rewriting the text keeps it; removing takes it off.
+    png = io.BytesIO()
+    Image.new("RGB", (1200, 627), (0, 0, 0)).save(png, "PNG")
+    await http.post(url, files={"file": ("design.png", png.getvalue(), "image/png")})
+    rewritten = (await http.post(f"/api/linkedin/posts/{post['id']}/rewrite", json={"target": "personal"})).json()
+    assert rewritten["has_image"] and (await http.get(url)).content == png.getvalue()
+    removed = (await http.patch(f"/api/linkedin/posts/{post['id']}", json={"remove_image": True})).json()
+    assert not removed["has_image"] and (await http.get(url)).status_code == 404
+
+    # Nothing can be attached to a post that has gone out.
+    await http.post(f"/api/linkedin/posts/{post['id']}/mark-posted")
+    assert (await http.post(url, files={"file": ("design.png", png.getvalue(), "image/png")})).status_code == 409

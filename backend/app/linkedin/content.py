@@ -1,7 +1,8 @@
-"""Choosing the day's topic and writing the post and its poster.
+"""Choosing the day's topic and writing the post.
 
 The pipeline: research (what happened in the field this week, searched on the web) -> plan (which topic fits this
-profile today and has not been posted before) -> write -> check (no invented numbers or stories, no clichés) -> poster.
+profile today and has not been posted before) -> write -> check (no invented numbers or stories, no clichés).
+Images are designed outside the app and attached to a post by hand.
 The writer may state as fact only what is in the research, the owner's profile, the company website or the owner's own notes.
 """
 
@@ -18,7 +19,6 @@ from app.linkedin import checks, prompts
 from app.linkedin import research as research_mod
 from app.linkedin import site as site_mod
 from app.linkedin.models import LinkedInPost
-from app.linkedin.poster import TEMPLATES, Brand
 from app.linkedin.schemas import Idea, LinkedInSettings, TargetSettings
 from app.models import ProfileItem
 from app.services.llm import LLM, LLMError
@@ -43,60 +43,14 @@ def lane_for(target: str, day: date) -> tuple[str, str]:
     return prompts.LANES[(day.toordinal() + (0 if target == "personal" else n // 2)) % n]
 
 
-# Layouts that take a headline plus a list of points can stand in for one another.
-LIST_LAYOUTS = ("points", "checklist", "compare", "flow", "grid")
-
-
-def diversify_template(spec: dict, recent_templates: list[str]) -> dict:
-    """Never two posters in a row with the same layout, and spread the layouts: if the writer picked the layout used last
-    (or one used in most of the recent posters), switch to the least recently used layout that suits the same content."""
-    template = spec["template"]
-    if template not in LIST_LAYOUTS or not recent_templates:
-        return spec
-    points = spec.get("points", [])
-    usable = [t for t in LIST_LAYOUTS if t != "compare" or all(p.get("text") for p in points)]
-    usable = [t for t in usable if t != "grid" or 2 <= len(points) <= 4]
-    usable = [t for t in usable if t != "flow" or len(points) >= 3]
-    if template in usable and template != recent_templates[0] and recent_templates[:4].count(template) < 2:
-        return spec
-    pool = [t for t in usable if t != recent_templates[0]] or usable
-    # Least recently used first: layouts not seen lately sort before ones seen just now.
-    last_seen = {t: (recent_templates.index(t) if t in recent_templates else len(recent_templates) + 1) for t in pool}
-    return {**spec, "template": max(pool, key=lambda t: last_seen[t])}
-
-
 POST_SCHEMA = {
     "type": "object",
     "properties": {
         "topic": {"type": "string", "description": "The topic in under 12 words, for the content calendar."},
         "post": {"type": "string", "description": "The post text, without hashtags."},
         "hashtags": {"type": "array", "items": {"type": "string"}, "description": "3 to 5 hashtags, each starting with #."},
-        "alt_text": {"type": "string", "description": "One sentence describing the poster for screen readers; empty if no poster."},
-        "poster": {
-            "type": "object",
-            "properties": {
-                "needed": {"type": "boolean"},
-                "template": {"type": "string", "enum": list(TEMPLATES)},
-                "kicker": {"type": "string", "description": "Topic label, 1 to 3 words."},
-                "headline": {"type": "string", "description": "Poster title, under 70 characters."},
-                "points": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {"title": {"type": "string"}, "text": {"type": "string"}},
-                        "required": ["title", "text"],
-                    },
-                },
-                "stat": {"type": "string", "description": "For the stat template: a number from <research> or <about>, at most 8 characters, such as 38%."},
-                "stat_label": {"type": "string"},
-                "caption": {"type": "string"},
-                "source": {"type": "string", "description": "Source name from the <research> line when the poster is about a news item, else empty."},
-                "aside": {"type": "string", "description": "A short handwritten opinion note in the author's voice, under 38 characters, or empty."},
-            },
-            "required": ["needed", "template", "kicker", "headline", "points", "stat", "stat_label", "caption", "source", "aside"],
-        },
     },
-    "required": ["topic", "post", "hashtags", "alt_text", "poster"],
+    "required": ["topic", "post", "hashtags"],
 }
 
 PLAN_SCHEMA = {
@@ -125,8 +79,6 @@ class Generated:
     topic: str
     pillar: str
     text: str
-    poster_spec: dict | None
-    alt_text: str
     signals: dict
 
 
@@ -172,7 +124,6 @@ async def recent_posts(session: AsyncSession, limit: int = 30) -> list[dict]:
     return [
         {
             "date": p.post_date.isoformat(), "target": p.target, "pillar": p.pillar, "topic": p.topic, "opening_line": p.text.split("\n", 1)[0][:120],
-            "template": (p.poster_spec or {}).get("template", ""),
         }
         for p in rows
     ]
@@ -210,9 +161,6 @@ def context_block(c: Context) -> str:
         + ("\n".join(f"- {r['date']} [{r['target']}] {r['topic']} | opens: {r['opening_line']}" for r in c.recent) or "none yet")
         + "\n</recent_posts_do_not_repeat_topics_angles_or_openings>",
     ]
-    layouts = [r["template"] for r in c.recent if r.get("template")][:6]
-    if layouts:
-        parts.append("<recent_poster_layouts_latest_first>" + ", ".join(layouts) + "</recent_poster_layouts_latest_first>")
     if c.others_today:
         parts.append("<other_account_posts_today_so_choose_a_different_topic>\n" + "\n".join(f"- {t}" for t in c.others_today) + "\n</other_account_posts_today_so_choose_a_different_topic>")
     return "\n\n".join(parts)
@@ -254,7 +202,6 @@ async def propose(llm: LLM, c: Context, count: int) -> list[Idea]:
 
 def writer_system(c: Context) -> str:
     style = c.s.prompts.writer_style.strip() or prompts.DEFAULT_WRITER_STYLE
-    poster = c.s.prompts.poster_guidance.strip() or prompts.DEFAULT_POSTER_GUIDANCE
     who = f"a working developer who runs {c.s.brand_name}" if c.target == "personal" else f"{c.s.brand_name}, a software engineering studio"
     person = (
         "First person singular: 'I', never 'we'. Mention the studio only if it is natural, as 'my studio'."
@@ -262,12 +209,11 @@ def writer_system(c: Context) -> str:
         else "Write as the studio: 'we'."
     )
     return (
-        f"You ghostwrite one LinkedIn post a day for {who}. The goal is a feed that teaches something real, earns trust and brings in "
-        "clients, without ever sounding like marketing or like an AI.\n\n"
+        f"You ghostwrite LinkedIn posts for {who}. The goal is to reach as many of the right people as possible with posts that "
+        "teach something real and are interesting to read, so the account grows, earns trust and brings in clients, without ever "
+        "sounding like marketing or like an AI.\n\n"
         f"HOW IT MUST READ\n- Like a sharp practitioner talking to a peer. {person}\n{style}\n\n"
-        f"TRUTH RULES (always apply)\n{prompts.LOCKED_RULES}\n\n"
-        f"POSTER\n{poster}"
-        + (f"\n- {prompts.PERSONAL_POSTER_RULE}" if c.target == "personal" else "")
+        f"TRUTH RULES (always apply)\n{prompts.LOCKED_RULES}"
     )
 
 
@@ -278,13 +224,12 @@ def writer_user(c: Context, idea: Idea) -> str:
     ]
     if c.brief.strip():
         parts.append(f"<owner_idea>{c.brief.strip()}</owner_idea>")
-    parts.append(f"Poster setting: {c.ts.poster}." + (" Always include a poster." if c.ts.poster == "always" else " Never include a poster." if c.ts.poster == "never" else ""))
     if c.mentions:
         parts.append("You may tag these pages by writing @Name exactly, once each at most, only where it reads naturally: " + ", ".join(c.mentions))
     return "\n\n".join(parts)
 
 
-async def write(llm: LLM, c: Context, idea: Idea, brand: Brand) -> Generated:
+async def write(llm: LLM, c: Context, idea: Idea) -> Generated:
     system, user = writer_system(c), writer_user(c, idea)
     facts = "\n".join([c.facts_text, idea.topic, idea.angle])
     problem: str | None = None
@@ -299,28 +244,16 @@ async def write(llm: LLM, c: Context, idea: Idea, brand: Brand) -> Generated:
         except (ValueError, KeyError, TypeError) as e:
             raise LLMError(f"The writer's answer was not valid JSON: {raw[:200]}") from e
         problem = checks.post_problem(text, c.mentions) or checks.fact_problem(text, facts)
-        if problem is None and c.ts.poster != "never":
-            problem = checks.poster_problem(data.get("poster") or {}, facts)
-            if problem is None and c.target == "personal" and data.get("poster", {}).get("needed"):
-                problem = checks.branding_problem(data.get("poster") or {}, [c.s.brand_name, c.s.website, c.s.website_url.split("//")[-1]])
         if problem is None:
             break
     else:
         raise LLMError(f"Post rejected after 3 tries: {problem}")
 
     full = text + ("\n\n" + " ".join(tags) if tags else "")
-    spec = checks.poster_from(data.get("poster") or {}, c.ts.poster, text, brand, c.research.digest)
-    if spec:
-        spec = diversify_template(spec, [r["template"] for r in c.recent if r.get("template")])
-    alt = " ".join(str(data.get("alt_text", "")).split())[:500] if spec else ""
-    if spec and not alt:
-        alt = (spec.get("headline") or spec.get("stat_label") or "")[:500]
     return Generated(
         topic=" ".join(str(data["topic"]).split())[:300] or idea.topic[:300],
         pillar=c.pillar[0],
         text=full,
-        poster_spec=spec,
-        alt_text=alt,
         signals={"lane": c.lane[0], "why_now": idea.why_now, "angle": idea.angle, "sources": c.research.sources[:8], "via": c.research.via},
     )
 
@@ -329,12 +262,12 @@ async def write(llm: LLM, c: Context, idea: Idea, brand: Brand) -> Generated:
 
 
 async def generate_post(
-    llm: LLM, session: AsyncSession, target: str, s: LinkedInSettings, day: date, brief: str = "", brand: Brand | None = None, force_research: bool = False
+    llm: LLM, session: AsyncSession, target: str, s: LinkedInSettings, day: date, brief: str = "", force_research: bool = False
 ) -> Generated:
     """Research, plan and write one post for `target`."""
     c = await build_context(llm, session, target, s, day, brief, force_research)
     idea = (await propose(llm, c, 1))[0]
-    return await write(llm, c, idea, brand or Brand())
+    return await write(llm, c, idea)
 
 
 async def suggest_ideas(llm: LLM, session: AsyncSession, target: str, s: LinkedInSettings, day: date, count: int = 5) -> list[Idea]:

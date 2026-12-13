@@ -6,8 +6,6 @@ back to the writer so it can fix exactly that.
 
 import re
 
-from app.linkedin.poster import TEMPLATES, Brand
-from app.linkedin.schemas import PosterSpec
 from app.models import utcnow
 
 BANNED = (
@@ -19,6 +17,9 @@ BANNED = (
     "more than just", "maintenance nightmare", "100% accuracy", "100% data accuracy", "guarantee",
     "furthermore", "moreover", "in conclusion", "it's worth noting", "it is worth noting", "plays a crucial", "pivotal", "robust", "here's why",
     "key takeaway", "whether you're", "in the world of", "ever-changing", "unleash", "empower", "harness", "ultimately,", "embark",
+    # Engagement bait: LinkedIn shows posts that beg for reactions to fewer people.
+    "comment yes", "comment \"yes\"", "type yes", "like if you", "like this post if", "repost if", "follow for more", "follow me for more",
+    "drop a comment", "smash that",
 )
 # "It's not X, it's Y": the most recognisable machine-written sentence shape.
 NOT_X_BUT_Y = re.compile(r"\b(?:it's|it is|this is|that's|this isn't|it isn't)\s+not\s+(?:just\s+|only\s+)?[^.,;\n]{1,50}[,.;]\s*(?:it's|it is|this is|that's|but)\b", re.I)
@@ -111,62 +112,3 @@ def fact_problem(text: str, facts_text: str) -> str | None:
         if m.group(0).lower() not in facts and number_key(m.group(1)) not in allowed:
             return f"it claims '{m.group(0)}', which is not in <about>"
     return None
-
-
-def poster_problem(raw: dict, facts_text: str) -> str | None:
-    """The poster is held to the same rules as the post: a number on it must come from the given data."""
-    parts = [str(raw.get("headline", "")), str(raw.get("stat", "")), str(raw.get("stat_label", "")), str(raw.get("caption", "")), str(raw.get("aside", ""))]
-    for p in raw.get("points") or []:
-        parts += [str(p.get("title", "")), str(p.get("text", ""))]
-    found = fact_problem(" ".join(parts), facts_text)
-    return f"the poster {found}" if found else None
-
-
-def branding_problem(raw: dict, banned_words: list[str]) -> str | None:
-    """A personal poster carries no company name, no website and no link: it is there to inform, not to advertise."""
-    parts = [str(raw.get("kicker", "")), str(raw.get("headline", "")), str(raw.get("stat_label", "")), str(raw.get("caption", "")), str(raw.get("aside", ""))]
-    for p in raw.get("points") or []:
-        parts += [str(p.get("title", "")), str(p.get("text", ""))]
-    joined = " ".join(parts)
-    lowered = joined.lower()
-    for word in banned_words:
-        if word.strip() and word.strip().lower() in lowered:
-            return f"the poster mentions '{word.strip()}'; a poster for the personal profile never names the company"
-    if re.search(r"https?://|www\.|[a-z0-9-]+\.(?:com|io|dev|co|net|org|ai)", lowered):
-        return "the poster contains a website or link; a poster for the personal profile has none"
-    return None
-
-
-def poster_from(raw: dict, mode: str, post: str, brand: Brand, facts: str = "") -> dict | None:
-    """The poster spec the writer asked for, cleaned up; None when there should be no poster."""
-    if mode == "never":
-        return None
-    if not (raw or {}).get("needed") and mode != "always":
-        return None
-    template = raw.get("template") if raw.get("template") in TEMPLATES else "points"
-    # The poster numbers the points itself, so a "1." the writer put in front would show twice.
-    points = [
-        {"title": re.sub(r"^\s*\d+[.):]\s*", "", " ".join(str(p.get("title", "")).split()))[:70], "text": " ".join(str(p.get("text", "")).split())[:140]}
-        for p in raw.get("points") or []
-    ]
-    points = [p for p in points if p["title"]][:5]
-    spec = {
-        "template": template,
-        "kicker": " ".join(str(raw.get("kicker", "")).split())[:26],
-        "headline": " ".join(str(raw.get("headline", "")).split())[:110],
-        "points": points,
-        "stat": " ".join(str(raw.get("stat", "")).split())[:14],
-        "stat_label": " ".join(str(raw.get("stat_label", "")).split())[:110],
-        "caption": " ".join(str(raw.get("caption", "")).split())[:200],
-        "footer": "",
-        "aside": " ".join(str(raw.get("aside", "")).split())[:40],
-    }
-    if template in ("points", "compare", "checklist", "flow", "grid") and (len(points) < 2 or not spec["headline"]):
-        template = spec["template"] = "statement"
-    if template == "stat" and not (spec["stat"] and spec["stat_label"]):
-        template = spec["template"] = "statement"
-    if template == "statement" and not spec["headline"]:
-        if mode != "always":
-            return None
-        spec["headline"] = post.split("\n", 1)[0][:110]
-    return PosterSpec(**spec).model_dump()

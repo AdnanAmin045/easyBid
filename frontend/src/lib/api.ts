@@ -843,7 +843,6 @@ export interface LinkedInTargetSettings {
   about: string;
   audience: string;
   first_comment: string;
-  poster: "auto" | "always" | "never";
   notes: string;
 }
 
@@ -855,7 +854,6 @@ export interface LinkedInPillar {
 export interface LinkedInPrompts {
   writer_style: string;
   planner_guidance: string;
-  poster_guidance: string;
   personal_pillars: LinkedInPillar[];
   company_pillars: LinkedInPillar[];
 }
@@ -865,7 +863,6 @@ export interface LinkedInDefaults {
   prompts: {
     writer_style: string;
     planner_guidance: string;
-    poster_guidance: string;
     pillars: Record<LinkedInTarget, LinkedInPillar[]>;
     locked_rules: string;
   };
@@ -877,16 +874,9 @@ export interface LinkedInSettings {
   model: string;
   fallback_models: string[];
   brand_name: string;
-  website: string;
   website_url: string;
   fields: string[];
-  brand_primary: string;
-  brand_accent: string;
   prompts: LinkedInPrompts;
-  personal_name: string;
-  personal_title: string;
-  personal_primary: string;
-  personal_accent: string;
   mentions: Record<string, string>;
   company_page_id: string;
   draft_without_connection: boolean;
@@ -915,22 +905,6 @@ export interface LinkedInOverview {
   warnings: { level: "error" | "warning"; target: LinkedInTarget; message: string }[];
 }
 
-export interface PosterPoint {
-  title: string;
-  text: string;
-}
-
-export interface PosterSpec {
-  template: "points" | "stat" | "statement" | "compare" | "checklist" | "flow" | "grid";
-  kicker: string;
-  headline: string;
-  points: PosterPoint[];
-  stat: string;
-  stat_label: string;
-  caption: string;
-  footer: string;
-}
-
 export interface LinkedInPost {
   id: number;
   target: LinkedInTarget;
@@ -940,8 +914,7 @@ export interface LinkedInPost {
   topic: string;
   text: string;
   first_comment: string;
-  poster_spec: PosterSpec | null;
-  has_poster: boolean;
+  has_image: boolean;
   alt_text: string;
   signals: { why_now?: string; angle?: string; sources?: { title: string; url: string }[]; via?: string };
   status: "draft" | "approved" | "posting" | "posted" | "failed" | "rejected";
@@ -1004,10 +977,3 @@ export async function apiBlob(path: string, init: { method?: string; body?: unkn
   return res.blob();
 }
 
-export async function apiUpload(path: string, file: File): Promise<void> {
-  const token = getToken();
-  const form = new FormData();
-  form.append("file", file);
-  const res = await fetch(`${BASE}/api${path}`, { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form });
-  if (!res.ok) throw new Error(errorMessage(await res.json().catch(() => null), res.status));
-}

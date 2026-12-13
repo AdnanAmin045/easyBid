@@ -18,7 +18,6 @@ from app.linkedin import client as li
 from app.linkedin.client import LinkedInError, post_url
 from app.linkedin.engine import LinkedInServices
 from app.linkedin.models import COMPANY, PERSONAL, LinkedInAccount, LinkedInCache, LinkedInPost, PostStatus
-from app.linkedin.poster import render_poster
 from app.linkedin.schemas import (
     AccountOut,
     ApproveIn,
@@ -26,7 +25,6 @@ from app.linkedin.schemas import (
     Idea,
     IdeasIn,
     LinkedInSettings,
-    PosterSpec,
     timing_problems,
     PostOut,
     PostPatch,
@@ -42,7 +40,11 @@ alias = APIRouter()
 router = APIRouter(prefix="/api/linkedin", dependencies=[Depends(require_user)])
 
 EDITABLE = (PostStatus.DRAFT, PostStatus.APPROVED, PostStatus.FAILED)
-MAX_LOGO_BYTES = 3 * 1024 * 1024
+# LinkedIn takes images up to 36 million pixels; files are kept well under its size limit.
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_IMAGE_PIXELS = 36_000_000
+# Sent to LinkedIn as they are; anything else (WebP, GIF frames, ...) is converted to PNG first.
+KEPT_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg"}
 
 
 def services(request: Request) -> LinkedInServices:
@@ -52,7 +54,7 @@ def services(request: Request) -> LinkedInServices:
 def out(post: LinkedInPost) -> PostOut:
     return PostOut(
         id=post.id, target=post.target, post_date=post.post_date, slot=post.slot, pillar=post.pillar, topic=post.topic, text=post.text,
-        first_comment=post.first_comment, poster_spec=post.poster_spec, has_poster=post.poster is not None, alt_text=post.alt_text,
+        first_comment=post.first_comment, has_image=post.image is not None, alt_text=post.alt_text,
         signals=post.signals or {}, status=post.status, scheduled_for=post.scheduled_for, posted_at=post.posted_at, linkedin_urn=post.linkedin_urn,
         linkedin_url=post_url(post.linkedin_urn), error=post.error, created_at=post.created_at,
     )
@@ -130,7 +132,6 @@ async def settings_defaults() -> dict:
         "prompts": {
             "writer_style": prompts.DEFAULT_WRITER_STYLE,
             "planner_guidance": prompts.DEFAULT_PLANNER_GUIDANCE,
-            "poster_guidance": prompts.DEFAULT_POSTER_GUIDANCE,
             "pillars": prompts.pillar_defaults(),
             "locked_rules": prompts.LOCKED_RULES,
         },
@@ -264,53 +265,6 @@ async def disconnect(target: str, session: AsyncSession = Depends(get_session)):
         await session.commit()
 
 
-# --- logo -----------------------------------------------------------------------------
-
-
-@router.post("/logo", status_code=204)
-async def upload_logo(file: UploadFile = File(...), session: AsyncSession = Depends(get_session)):
-    data = await file.read(MAX_LOGO_BYTES + 1)
-    if len(data) > MAX_LOGO_BYTES:
-        raise HTTPException(413, "The logo is larger than 3 MB")
-    try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
-    except (UnidentifiedImageError, OSError):
-        raise HTTPException(415, "Upload a PNG, JPG or WebP image") from None
-    img = img.convert("RGBA")
-    img.thumbnail((900, 300))
-    buf = io.BytesIO()
-    img.save(buf, "PNG", optimize=True)
-    _, row = await engine.get_config(session)
-    row.logo, row.logo_type = buf.getvalue(), "image/png"
-    await session.commit()
-
-
-@router.get("/logo")
-async def get_logo(session: AsyncSession = Depends(get_session)) -> Response:
-    _, row = await engine.get_config(session)
-    await session.commit()
-    logo = row.logo or (engine.DEFAULT_LOGO.read_bytes() if engine.DEFAULT_LOGO.exists() else None)
-    if not logo:
-        raise HTTPException(404, "No logo uploaded")
-    return Response(logo, media_type=row.logo_type or "image/png")
-
-
-@router.delete("/logo", status_code=204)
-async def delete_logo(session: AsyncSession = Depends(get_session)):
-    _, row = await engine.get_config(session)
-    row.logo, row.logo_type = None, ""
-    await session.commit()
-
-
-@router.post("/poster-preview")
-async def poster_preview(spec: PosterSpec, target: str = COMPANY, session: AsyncSession = Depends(get_session)) -> Response:
-    s, row = await engine.get_config(session)
-    brand = await engine.brand_for(session, target, s, row)
-    await session.commit()
-    return Response(render_poster(spec.model_dump(), brand), media_type="image/png")
-
-
 # --- posts ----------------------------------------------------------------------------
 
 
@@ -329,12 +283,44 @@ async def get_post(post_id: int, session: AsyncSession = Depends(get_session)):
     return out(await _post(session, post_id))
 
 
-@router.get("/posts/{post_id}/poster.png")
-async def get_poster(post_id: int, session: AsyncSession = Depends(get_session)) -> Response:
+@router.get("/posts/{post_id}/image")
+async def get_image(post_id: int, session: AsyncSession = Depends(get_session)) -> Response:
     post = await _post(session, post_id)
-    if not post.poster:
-        raise HTTPException(404, "This post has no poster")
-    return Response(post.poster, media_type="image/png")
+    if not post.image:
+        raise HTTPException(404, "This post has no image")
+    return Response(post.image, media_type=post.image_type or "image/png")
+
+
+def _readable_image(data: bytes) -> tuple[bytes, str]:
+    """The uploaded file as LinkedIn takes it: a PNG or JPEG is kept byte for byte, anything else becomes a PNG."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise HTTPException(415, "Upload a PNG, JPG or WebP image") from None
+    if img.width * img.height > MAX_IMAGE_PIXELS:
+        raise HTTPException(413, "The image is too large for LinkedIn (more than 36 million pixels). Export it smaller, for example 1200 x 1500.")
+    if img.format in KEPT_FORMATS:
+        return data, KEPT_FORMATS[img.format]
+    buf = io.BytesIO()
+    img.convert("RGBA" if img.mode in ("RGBA", "LA", "P") else "RGB").save(buf, "PNG", optimize=True)
+    return buf.getvalue(), "image/png"
+
+
+@router.post("/posts/{post_id}/image", response_model=PostOut)
+async def upload_image(post_id: int, file: UploadFile = File(...), session: AsyncSession = Depends(get_session)):
+    """Attach an image you designed to this post. It goes out with the post; uploading again replaces it."""
+    post = await _post(session, post_id)
+    if post.status not in EDITABLE:
+        raise HTTPException(409, "A post that has gone out or been rejected cannot be changed")
+    data = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "The image is larger than 8 MB. Export it as JPG or smaller.")
+    post.image, post.image_type = _readable_image(data)
+    if post.status == PostStatus.FAILED:
+        post.status, post.error = PostStatus.DRAFT, ""
+    await session.commit()
+    return out(post)
 
 
 @router.post("/posts/generate", response_model=PostOut)
@@ -363,44 +349,26 @@ async def update_post(post_id: int, body: PostPatch, session: AsyncSession = Dep
             setattr(post, name, getattr(body, name))
     if "scheduled_for" in fields and body.scheduled_for:
         post.scheduled_for = body.scheduled_for
-    if body.remove_poster:
-        post.poster, post.poster_spec, post.alt_text = None, None, ""
-    elif body.poster_spec is not None:
-        s, row = await engine.get_config(session)
-        post.poster_spec = body.poster_spec.model_dump()
-        post.poster = render_poster(post.poster_spec, await engine.brand_for(session, post.target, s, row))
+    if body.remove_image:
+        post.image, post.image_type, post.alt_text = None, "", ""
     if post.status == PostStatus.FAILED:
         post.status, post.error = PostStatus.DRAFT, ""
     await session.commit()
     return out(post)
 
 
-@router.post("/posts/{post_id}/render", response_model=PostOut)
-async def rerender(post_id: int, session: AsyncSession = Depends(get_session)):
-    """Draw the poster again, for example after the logo or colours changed."""
-    post = await _post(session, post_id)
-    if post.status not in EDITABLE or not post.poster_spec:
-        raise HTTPException(409, "This post has no poster that can be redrawn")
-    s, row = await engine.get_config(session)
-    post.poster = render_poster(post.poster_spec, await engine.brand_for(session, post.target, s, row))
-    await session.commit()
-    return out(post)
-
-
 @router.post("/posts/{post_id}/rewrite", response_model=PostOut)
 async def rewrite(post_id: int, body: GenerateIn, session: AsyncSession = Depends(get_session), svc: LinkedInServices = Depends(services)):
-    """Write this post again from scratch, optionally on a topic you give."""
+    """Write the text again from scratch, optionally on a topic you give. An image you attached stays."""
     post = await _post(session, post_id)
     if post.status not in EDITABLE:
         raise HTTPException(409, "A post that has gone out or been rejected cannot be rewritten")
-    s, row = await engine.get_config(session)
+    s, _ = await engine.get_config(session)
     try:
-        brand = await engine.brand_for(session, post.target, s, row)
-        made = await content.generate_post(svc.llm, session, post.target, s, post.post_date, body.brief, brand)
+        made = await content.generate_post(svc.llm, session, post.target, s, post.post_date, body.brief)
     except LLMError as e:
         raise HTTPException(503, f"The writer is unavailable: {e}") from e
-    post.topic, post.pillar, post.text, post.poster_spec, post.alt_text, post.signals = made.topic, made.pillar, made.text, made.poster_spec, made.alt_text, made.signals
-    post.poster = render_poster(made.poster_spec, brand) if made.poster_spec else None
+    post.topic, post.pillar, post.text, post.signals = made.topic, made.pillar, made.text, made.signals
     post.status, post.error = PostStatus.DRAFT, ""
     await session.commit()
     return out(post)

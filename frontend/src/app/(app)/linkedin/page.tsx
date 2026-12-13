@@ -2,10 +2,11 @@
 
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { Badge, Button, Card, Empty, Field, Input, Loading, Notice, PageHeader, Select, Textarea } from "@/components/ui";
+import { Badge, Button, Card, Empty, Field, Input, Loading, Notice, PageHeader, Textarea } from "@/components/ui";
 import {
   api,
   apiBlob,
+  upload,
   timeAgo,
   useApi,
   useBlobUrl,
@@ -15,7 +16,6 @@ import {
   type LinkedInResearch,
   type LinkedInPost,
   type LinkedInTarget,
-  type PosterSpec,
 } from "@/lib/api";
 
 const TABS = [
@@ -104,91 +104,20 @@ function Connections({ overview, reload }: { overview: LinkedInOverview; reload:
   );
 }
 
-function PosterEditor({ spec, onChange }: { spec: PosterSpec; onChange: (s: PosterSpec) => void }) {
-  const set = (patch: Partial<PosterSpec>) => onChange({ ...spec, ...patch });
-  const hasPoints = spec.template === "points" || spec.template === "checklist" || spec.template === "compare" || spec.template === "flow" || spec.template === "grid";
-  return (
-    <div className="space-y-3 rounded-[12px] border border-stone-200 bg-stone-50 p-3">
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Layout">
-          <Select value={spec.template} onChange={(e) => set({ template: e.target.value as PosterSpec["template"] })}>
-            <option value="points">Headline and numbered points</option>
-            <option value="checklist">Headline and ticked checklist</option>
-            <option value="compare">Common way vs better way</option>
-            <option value="flow">Steps in order (flow)</option>
-            <option value="grid">Cards (2 to 4 ideas)</option>
-            <option value="stat">One big number</option>
-            <option value="statement">One statement</option>
-          </Select>
-        </Field>
-        <Field label="Label (top right)">
-          <Input value={spec.kicker} maxLength={26} onChange={(e) => set({ kicker: e.target.value })} />
-        </Field>
-        <Field label="Footer note">
-          <Input value={spec.footer} maxLength={40} onChange={(e) => set({ footer: e.target.value })} />
-        </Field>
-      </div>
-      {spec.template === "stat" ? (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Number">
-            <Input value={spec.stat} maxLength={14} onChange={(e) => set({ stat: e.target.value })} />
-          </Field>
-          <div className="sm:col-span-2">
-            <Field label="What it means">
-              <Input value={spec.stat_label} maxLength={110} onChange={(e) => set({ stat_label: e.target.value })} />
-            </Field>
-          </div>
-        </div>
-      ) : (
-        <Field label={spec.template === "statement" ? "Statement" : "Headline"}>
-          <Input value={spec.headline} maxLength={110} onChange={(e) => set({ headline: e.target.value })} />
-        </Field>
-      )}
-      {hasPoints &&
-        spec.points.map((p, i) => (
-          <div key={i} className="grid gap-2 sm:grid-cols-[1fr_2fr_auto]">
-            <Input
-              value={p.title}
-              maxLength={70}
-              placeholder={spec.template === "compare" ? "Common or wrong way" : `Point ${i + 1}`}
-              onChange={(e) => set({ points: spec.points.map((q, j) => (j === i ? { ...q, title: e.target.value } : q)) })}
-            />
-            <Input
-              value={p.text}
-              maxLength={140}
-              placeholder={spec.template === "compare" ? "The better way" : "One line of detail"}
-              onChange={(e) => set({ points: spec.points.map((q, j) => (j === i ? { ...q, text: e.target.value } : q)) })}
-            />
-            <Button onClick={() => set({ points: spec.points.filter((_, j) => j !== i) })}>Remove</Button>
-          </div>
-        ))}
-      {hasPoints && spec.points.length < (spec.template === "compare" ? 4 : 5) && <Button onClick={() => set({ points: [...spec.points, { title: "", text: "" }] })}>Add row</Button>}
-      {!hasPoints && (
-        <Field label="Small print under it">
-          <Input value={spec.caption} maxLength={200} onChange={(e) => set({ caption: e.target.value })} />
-        </Field>
-      )}
-    </div>
-  );
-}
-
-const BLANK_SPEC: PosterSpec = { template: "points", kicker: "", headline: "", points: [{ title: "", text: "" }, { title: "", text: "" }], stat: "", stat_label: "", caption: "", footer: "" };
-
 function PostCard({ initial, onChanged }: { initial: LinkedInPost; onChanged: () => void }) {
   const [post, setPost] = useState(initial);
   const [text, setText] = useState(initial.text);
   const [comment, setComment] = useState(initial.first_comment);
   const [when, setWhen] = useState(localInput(initial.scheduled_for));
-  const [spec, setSpec] = useState<PosterSpec | null>(initial.poster_spec);
-  const [editingPoster, setEditingPoster] = useState(false);
+  const [alt, setAlt] = useState(initial.alt_text);
   const [brief, setBrief] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [version, setVersion] = useState(0);
   const editable = ["draft", "approved", "failed"].includes(post.status);
-  const poster = useBlobUrl(post.has_poster ? `/linkedin/posts/${post.id}/poster.png` : null, version);
-  const dirty = text !== post.text || comment !== post.first_comment || JSON.stringify(spec) !== JSON.stringify(post.poster_spec);
+  const image = useBlobUrl(post.has_image ? `/linkedin/posts/${post.id}/image` : null, version);
+  const dirty = text !== post.text || comment !== post.first_comment || alt !== post.alt_text;
 
   async function run<T>(name: string, fn: () => Promise<T>, done?: (r: T) => void) {
     setBusy(name);
@@ -207,26 +136,37 @@ function PostCard({ initial, onChanged }: { initial: LinkedInPost; onChanged: ()
     setPost(p);
     setText(p.text);
     setComment(p.first_comment);
-    setSpec(p.poster_spec);
+    setAlt(p.alt_text);
     setWhen(localInput(p.scheduled_for));
     setVersion((v) => v + 1);
     onChanged();
   };
 
   const patch = (body: object) => api<LinkedInPost>(`/linkedin/posts/${post.id}`, { method: "PATCH", body });
-  const save = () => run("save", () => patch({ text, first_comment: comment, ...(spec ? { poster_spec: spec } : {}) }), adopt);
+  const save = () => run("save", () => patch({ text, first_comment: comment, alt_text: alt }), adopt);
   const act = (name: string, path: string, body?: object) => run(name, async () => {
-    if (dirty && editable) await patch({ text, first_comment: comment, ...(spec ? { poster_spec: spec } : {}) });
+    if (dirty && editable) await patch({ text, first_comment: comment, alt_text: alt });
     return api<LinkedInPost>(`/linkedin/posts/${post.id}/${path}`, { method: "POST", body: body ?? {} });
   }, adopt);
 
   async function download() {
-    const blob = await apiBlob(`/linkedin/posts/${post.id}/poster.png`);
+    const blob = await apiBlob(`/linkedin/posts/${post.id}/image`);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `poster-${post.id}.png`;
+    a.download = `linkedin-post-${post.id}.${blob.type === "image/jpeg" ? "jpg" : "png"}`;
     a.click();
     URL.revokeObjectURL(a.href);
+  }
+
+  function attach(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 8_000_000) return setError("The image is larger than 8 MB. Export it as JPG or smaller.");
+    const form = new FormData();
+    form.append("file", file);
+    run("image", () => upload<LinkedInPost>(`/linkedin/posts/${post.id}/image`, form), (p) => {
+      adopt(p);
+      setNote("Image attached. It goes out with the post.");
+    });
   }
 
   return (
@@ -287,34 +227,47 @@ function PostCard({ initial, onChanged }: { initial: LinkedInPost; onChanged: ()
           )}
         </div>
         <div className="space-y-3">
-          {poster ? (
+          {image && post.has_image ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={poster} alt={post.alt_text || "Poster"} className="w-full rounded-[12px] border border-stone-200" />
+            <img src={image} alt={post.alt_text || "Image of the post"} className="w-full rounded-[12px] border border-stone-200" />
           ) : (
-            <div className="grid aspect-[4/5] place-items-center rounded-[12px] border border-dashed border-stone-300 text-sm text-stone-500">
-              {post.has_poster ? "Loading poster…" : "Text only"}
+            <div className="grid aspect-[4/5] place-items-center rounded-[12px] border border-dashed border-stone-300 p-4 text-center text-sm text-stone-500">
+              {post.has_image ? "Loading image…" : "Text post. Attach your own design if you want one: PNG or JPG, 1080 x 1350 fits the feed best."}
             </div>
           )}
           {editable && (
             <div className="flex flex-wrap gap-2">
-              {!spec && <Button onClick={() => { setSpec(BLANK_SPEC); setEditingPoster(true); }}>Add a poster</Button>}
-              {spec && <Button onClick={() => setEditingPoster(!editingPoster)}>{editingPoster ? "Hide poster editor" : "Edit poster"}</Button>}
-              {spec && <Button loading={busy === "remove"} onClick={() => run("remove", () => patch({ remove_poster: true }), adopt)}>Remove poster</Button>}
+              <label className={`inline-flex cursor-pointer items-center rounded-[10px] px-3 py-1.5 text-sm font-medium ring-1 ring-inset ring-stone-300 hover:bg-stone-50 ${busy ? "pointer-events-none opacity-60" : ""}`}>
+                {busy === "image" ? "Uploading…" : post.has_image ? "Replace image" : "Upload your image"}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  onChange={(e) => {
+                    attach(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              {post.has_image && (
+                <Button loading={busy === "remove"} onClick={() => run("remove", () => patch({ remove_image: true }), adopt)}>
+                  Remove image
+                </Button>
+              )}
             </div>
           )}
-          {post.has_poster && (
+          {post.has_image && editable && (
+            <Field label="Image description" hint="Read out by screen readers; LinkedIn shows it as the image's alt text.">
+              <Input value={alt} maxLength={500} onChange={(e) => setAlt(e.target.value)} />
+            </Field>
+          )}
+          {post.has_image && (
             <Button onClick={() => run("download", download)} loading={busy === "download"}>
-              Download poster
+              Download image
             </Button>
           )}
         </div>
       </div>
-      {editingPoster && spec && editable && (
-        <div className="mt-4">
-          <PosterEditor spec={spec} onChange={setSpec} />
-          <p className="mt-2 text-xs text-stone-500">Press Save changes to redraw the poster with these words.</p>
-        </div>
-      )}
       {editable && (
         <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-stone-200 pt-4">
           <Button loading={busy === "save"} disabled={!dirty} onClick={save}>
@@ -496,7 +449,7 @@ function TargetPanel({ target, overview, reloadOverview }: { target: LinkedInTar
     <div className="space-y-5">
       {account && !account.connected && (
         <Notice tone="amber">
-          Not connected to LinkedIn, so nothing can be published from here yet. Drafts are still written: use Copy text and Download poster, post by hand, then press &quot;I posted it myself&quot;.
+          Not connected to LinkedIn, so nothing can be published from here yet. Drafts are still written: use Copy text (and your image), post by hand, then press &quot;I posted it myself&quot;.
         </Notice>
       )}
       <Studio target={target} today={overview.today[target] ?? 0} onDone={reloadAll} />
