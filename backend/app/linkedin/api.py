@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, 
 from fastapi.responses import RedirectResponse
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, select
+from sqlalchemy.orm import undefer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_env
@@ -54,9 +55,9 @@ def services(request: Request) -> LinkedInServices:
 def out(post: LinkedInPost) -> PostOut:
     return PostOut(
         id=post.id, target=post.target, post_date=post.post_date, slot=post.slot, pillar=post.pillar, topic=post.topic, text=post.text,
-        first_comment=post.first_comment, has_image=post.image is not None, alt_text=post.alt_text,
+        first_comment=post.first_comment, has_image=bool(post.image_type), alt_text=post.alt_text,
         signals=post.signals or {}, status=post.status, scheduled_for=post.scheduled_for, posted_at=post.posted_at, linkedin_urn=post.linkedin_urn,
-        linkedin_url=post_url(post.linkedin_urn), error=post.error, created_at=post.created_at,
+        linkedin_url=post_url(post.linkedin_urn), error=post.error, created_at=post.created_at, updated_at=post.updated_at,
     )
 
 
@@ -285,10 +286,11 @@ async def get_post(post_id: int, session: AsyncSession = Depends(get_session)):
 
 @router.get("/posts/{post_id}/image")
 async def get_image(post_id: int, session: AsyncSession = Depends(get_session)) -> Response:
-    post = await _post(session, post_id)
-    if not post.image:
+    post = await session.get(LinkedInPost, post_id, options=[undefer(LinkedInPost.image)])
+    if post is None or not post.image:
         raise HTTPException(404, "This post has no image")
-    return Response(post.image, media_type=post.image_type or "image/png")
+    # The page asks with ?v=<updated_at>, so a changed image has a new address and the browser may keep this one.
+    return Response(post.image, media_type=post.image_type or "image/png", headers={"Cache-Control": "private, max-age=2592000, immutable"})
 
 
 def _readable_image(data: bytes) -> tuple[bytes, str]:

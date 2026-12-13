@@ -116,7 +116,7 @@ function PostCard({ initial, onChanged }: { initial: LinkedInPost; onChanged: ()
   const [note, setNote] = useState("");
   const [version, setVersion] = useState(0);
   const editable = ["draft", "approved", "failed"].includes(post.status);
-  const image = useBlobUrl(post.has_image ? `/linkedin/posts/${post.id}/image` : null, version);
+  const image = useBlobUrl(post.has_image ? `/linkedin/posts/${post.id}/image?v=${encodeURIComponent(post.updated_at ?? "")}-${version}` : null, version);
   const dirty = text !== post.text || comment !== post.first_comment || alt !== post.alt_text;
 
   async function run<T>(name: string, fn: () => Promise<T>, done?: (r: T) => void) {

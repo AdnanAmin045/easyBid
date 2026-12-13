@@ -198,6 +198,7 @@ class PostOut(BaseModel):
     linkedin_url: str
     error: str
     created_at: datetime
+    updated_at: datetime | None = None  # the image's address carries it, so a replaced image is fetched again
 
 
 class PostPatch(BaseModel):

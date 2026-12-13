@@ -66,7 +66,9 @@ class LinkedInPost(Base):
     text: Mapped[str] = mapped_column(Text, default="")
     first_comment: Mapped[str] = mapped_column(Text, default="")
     # An image you designed yourself and attached to the post; it goes out with it. None: a text post.
-    image: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # Deferred: an image is a megabyte or more, and every byte read counts against the database's egress, so it is
+    # loaded only where it is sent (the image endpoint, publishing). image_type tells whether there is one.
+    image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     image_type: Mapped[str] = mapped_column(String(20), default="")
     alt_text: Mapped[str] = mapped_column(String(500), default="")  # describes the image for screen readers
     signals: Mapped[dict] = mapped_column(JSONB, default=dict)  # what the topic was chosen from

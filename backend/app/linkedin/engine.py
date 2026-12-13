@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import undefer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_env
@@ -153,7 +154,7 @@ async def publish(svc: LinkedInServices, post_id: int) -> LinkedInPost:
         await session.commit()
         if claimed.rowcount != 1:
             raise LinkedInError("This post is not approved, or is already being posted")
-        post = await session.get(LinkedInPost, post_id)
+        post = await session.get(LinkedInPost, post_id, options=[undefer(LinkedInPost.image)])
         s, _ = await get_config(session)
         account = await session.scalar(select(LinkedInAccount).where(LinkedInAccount.target == post.target))
         try:

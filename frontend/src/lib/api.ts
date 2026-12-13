@@ -915,6 +915,7 @@ export interface LinkedInPost {
   text: string;
   first_comment: string;
   has_image: boolean;
+  updated_at?: string | null;
   alt_text: string;
   signals: { why_now?: string; angle?: string; sources?: { title: string; url: string }[]; via?: string };
   status: "draft" | "approved" | "posting" | "posted" | "failed" | "rejected";
