@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Target = Literal["personal", "company"]
 HEX = r"^#[0-9a-fA-F]{6}$"
+# The recommended posting days, Monday = 0: two posts a week on the days LinkedIn reach is highest.
+TWICE_A_WEEK = (1, 3)
 
 
 def _clock(value: str) -> str:
@@ -24,8 +26,8 @@ class TargetSettings(BaseModel):
     # On: approved as soon as it is written and posted at post_time. Off: waits in the dashboard for a tap.
     auto_approve: bool = False
     post_time: str = "19:00"
-    # Weekdays to post on, Monday = 0
-    days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6], max_length=7)
+    # Weekdays to post on, Monday = 0. Two a week by default: Tuesday and Thursday.
+    days: list[int] = Field(default_factory=lambda: list(TWICE_A_WEEK), max_length=7)
     # Who writes: shapes the voice. Plain sentences, in the writer's own words.
     voice: str = Field("", max_length=1500)
     # Facts the posts may claim (services, years, tools, results). Nothing outside this and the market data is stated as fact.
@@ -52,7 +54,7 @@ class TargetSettings(BaseModel):
 
 
 def personal_defaults() -> TargetSettings:
-    """Recommended settings for the personal profile: posts at 9 am US Eastern (7 pm Pakistan), a week of different post types."""
+    """Recommended settings for the personal profile: posts at 9 am US Eastern (7 pm Pakistan), two posts a week (Tuesday and Thursday)."""
     return TargetSettings(
         enabled=True,
         auto_approve=False,
@@ -69,7 +71,7 @@ def personal_defaults() -> TargetSettings:
 
 
 def company_defaults() -> TargetSettings:
-    """Recommended settings for the company page: posts at 10:30 am US Eastern (8:30 pm Pakistan), with a booking link as the first comment."""
+    """Recommended settings for the company page: posts at 10:30 am US Eastern (8:30 pm Pakistan), two a week (Tuesday and Thursday), with a booking link as the first comment."""
     return TargetSettings(
         enabled=True,
         auto_approve=False,

@@ -125,6 +125,8 @@ def writer():
     return FakeWriter()
 
 
+EVERY_DAY = list(range(7))  # most tests write "today's" post, whatever day the suite runs on
+
 FEEDS = [{"title": "Vercel ships Next.js 17", "url": "https://news.example/next17", "source": "Vercel", "topic": "Next.js"}]
 SITE = "[/]\nWe craft software that holds up.\nWeb Platform Engineering\nAI & LLM Integration\nCloud & DevOps\nNext.js, React, FastAPI, PostgreSQL"
 
@@ -267,7 +269,7 @@ async def test_missing_openid_product_is_explained(li_client, linkedin):
 
 async def settings_for(http, **personal) -> dict:
     s = (await http.get("/api/linkedin/overview")).json()["settings"]
-    s["personal"].update({"enabled": True, "auto_approve": False, "post_time": "23:59", **personal})
+    s["personal"].update({"enabled": True, "auto_approve": False, "post_time": "23:59", "days": EVERY_DAY, **personal})
     s["company"]["enabled"] = False  # the recommended settings turn both on; most tests are about one
     s["generate_time"] = "00:00"
     s["mentions"] = {"Codevryn": "urn:li:organization:42"}
@@ -304,8 +306,8 @@ async def test_the_daily_post_is_written_once_from_research_and_waits_for_approv
 async def test_the_search_runs_once_a_day_for_both_profiles_and_the_feeds_take_over_when_it_fails(li_client, writer):
     http, svc = li_client
     s = (await http.get("/api/linkedin/overview")).json()["settings"]
-    s["personal"].update({"enabled": True, "post_time": "23:59"})
-    s["company"].update({"enabled": True, "post_time": "23:59"})
+    s["personal"].update({"enabled": True, "post_time": "23:59", "days": EVERY_DAY})
+    s["company"].update({"enabled": True, "post_time": "23:59", "days": EVERY_DAY})
     s["generate_time"] = "00:00"
     assert (await http.put("/api/linkedin/settings", json=s)).status_code == 200
     await engine.tick(svc)
@@ -400,7 +402,7 @@ async def test_a_refused_post_is_marked_failed_and_not_retried(li_client, linked
 async def test_an_unconnected_company_page_still_gets_a_draft_to_copy(li_client, sv):
     http, svc = li_client
     s = (await http.get("/api/linkedin/overview")).json()["settings"]
-    s["company"].update({"enabled": True, "post_time": "23:59"})
+    s["company"].update({"enabled": True, "post_time": "23:59", "days": EVERY_DAY})
     s["personal"]["enabled"] = False
     s["generate_time"] = "00:00"
     assert (await http.put("/api/linkedin/settings", json=s)).status_code == 200
@@ -508,6 +510,8 @@ async def test_recommended_settings_and_the_editable_instructions(li_client, wri
     assert d["settings"]["personal"]["enabled"] and d["settings"]["company"]["enabled"] and not d["settings"]["personal"]["auto_approve"]
     assert d["settings"]["personal"]["post_time"] != d["settings"]["company"]["post_time"]
     assert "codevryn.com/contact" in d["settings"]["company"]["first_comment"]
+    # Two posts a week on each profile, Tuesday and Thursday.
+    assert d["settings"]["personal"]["days"] == d["settings"]["company"]["days"] == [1, 3]
     assert all(len(d["prompts"]["pillars"][t]) == 7 for t in ("personal", "company")) and "State as fact only" in d["prompts"]["locked_rules"]
 
     await connect_personal(http)
