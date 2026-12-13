@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 
 import dns.asyncresolver
 import dns.exception
+import dns.name
 import dns.resolver
 from email_validator import EmailNotValidError, validate_email
 
@@ -32,8 +33,34 @@ _OBFUSCATED = re.compile(
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
-# Throwaway inboxes: an application sent there never reaches a person.
-DISPOSABLE = {"mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "yopmail.com", "trashmail.com"}
+# Throwaway inboxes: an email sent there never reaches a person, and mail to them often bounces once they expire.
+DISPOSABLE = {
+    "mailinator.com", "mailinator.net", "mailinator2.com", "guerrillamail.com", "guerrillamail.net", "guerrillamail.org",
+    "guerrillamail.biz", "guerrillamail.de", "guerrillamailblock.com", "sharklasers.com", "grr.la", "pokemail.net", "spam4.me",
+    "10minutemail.com", "10minutemail.net", "10minutemail.co.uk", "20minutemail.com", "tempmail.com", "temp-mail.org", "temp-mail.io",
+    "tempmail.net", "tempmailo.com", "tempmail.plus", "tempr.email", "tempinbox.com", "throwawaymail.com", "yopmail.com", "yopmail.net",
+    "yopmail.fr", "trashmail.com", "trashmail.net", "trashmail.de", "trash-mail.com", "getnada.com", "nada.email", "dispostable.com",
+    "maildrop.cc", "mailnesia.com", "mintemail.com", "mohmal.com", "mytemp.email", "emailondeck.com", "fakeinbox.com", "fakemail.net",
+    "spambox.us", "spamgourmet.com", "mailcatch.com", "moakt.com", "burnermail.io", "inboxkitten.com", "discard.email",
+    "dropmail.me", "emailfake.com", "generator.email", "harakirimail.com", "luxusmail.org", "mailpoof.com", "mail.tm", "mail.gw",
+    "1secmail.com", "1secmail.net", "1secmail.org", "linshiyouxiang.net", "33mail.com", "anonaddy.me", "spamex.com", "jetable.org",
+    "mailexpire.com", "incognitomail.org", "deadaddress.com", "tempail.com", "fexpost.com", "rootfest.net", "byom.de", "wegwerfmail.de",
+    "wegwerfmail.net", "einrot.com", "kurzepost.de", "objectmail.com", "proxymail.eu", "rcpt.at", "trbvm.com", "mvrht.com",
+    "cuvox.de", "dayrep.com", "einrot.de", "fleckens.hu", "gustr.com", "jourrapide.com", "rhyta.com", "superrito.com", "teleworm.us",
+    "armyspy.com", "emailtemporanea.net", "correotemporal.org", "zetmail.com", "vomoto.com", "tmail.ws", "tmpmail.org", "tmpmail.net",
+}
+
+# Misspelt big mailbox providers: these domains either do not take mail or are not who the sender meant.
+TYPOS = {
+    "gmial.com": "gmail.com", "gmal.com": "gmail.com", "gamil.com": "gmail.com", "gmaill.com": "gmail.com", "gmail.co": "gmail.com",
+    "gmail.cm": "gmail.com", "gmail.con": "gmail.com", "gmai.com": "gmail.com", "gnail.com": "gmail.com", "gmail.om": "gmail.com",
+    "gmail.comm": "gmail.com", "gmali.com": "gmail.com", "gmaik.com": "gmail.com", "gemail.com": "gmail.com", "gmeil.com": "gmail.com",
+    "hotmial.com": "hotmail.com", "hotmal.com": "hotmail.com", "hotmai.com": "hotmail.com", "hotmail.co": "hotmail.com",
+    "hotmail.con": "hotmail.com", "hotamil.com": "hotmail.com", "homail.com": "hotmail.com",
+    "yahooo.com": "yahoo.com", "yaho.com": "yahoo.com", "yahoo.co": "yahoo.com", "yahoo.con": "yahoo.com", "yhoo.com": "yahoo.com",
+    "outlok.com": "outlook.com", "outllook.com": "outlook.com", "outlook.co": "outlook.com", "outlook.con": "outlook.com",
+    "iclod.com": "icloud.com", "icloud.co": "icloud.com", "icoud.com": "icloud.com",
+}
 
 EXTRACTION_SCHEMA = {
     "type": "object",
@@ -85,7 +112,10 @@ async def has_mail_server(domain: str) -> bool:
     resolver.lifetime = 4
     for record in ("MX", "A"):
         try:
-            await resolver.resolve(domain, record)
+            answer = await resolver.resolve(domain, record)
+            # A "null MX" (RFC 7505), a single MX record pointing at ".", says the domain accepts no mail at all.
+            if record == "MX" and all(r.exchange == dns.name.root for r in answer):
+                return False
             return True
         except (dns.resolver.NXDOMAIN, dns.resolver.NoNameservers):
             return False
@@ -102,6 +132,8 @@ async def check_email(email: str, lookup: MailServerLookup) -> EmailCheck:
     domain = normalized.rsplit("@", 1)[1]
     if domain in DISPOSABLE:
         return EmailCheck(email=normalized, valid=False, reason="Throwaway inbox")
+    if domain in TYPOS:
+        return EmailCheck(email=normalized, valid=False, reason=f"{domain} looks like a typo of {TYPOS[domain]}")
     try:
         if not await lookup(domain):
             return EmailCheck(email=normalized, valid=False, reason=f"{domain} cannot receive email")

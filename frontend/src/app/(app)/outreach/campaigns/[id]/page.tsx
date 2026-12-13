@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { CampaignForm } from "@/components/campaign-form";
 import { ListBody, Pagination, SearchInput, emptyMessage } from "@/components/list";
+import { ValidatePending } from "@/components/validate-pending";
 import { Badge, Button, Card, Empty, Field, Input, Loading, Notice, PageHeader, Select, Stat, Textarea } from "@/components/ui";
 import {
   api,
@@ -31,7 +32,6 @@ function Import({ campaign, onDone }: { campaign: Campaign; onDone: () => void }
   const [text, setText] = useState("");
   const [excel, setExcel] = useState<File | null>(null);
   const [skipRecent, setSkipRecent] = useState(true);
-  const [checkDomains, setCheckDomains] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -59,12 +59,11 @@ function Import({ campaign, onDone }: { campaign: Campaign; onDone: () => void }
         const form = new FormData();
         form.append("file", excel);
         form.append("skip_recent", String(skipRecent));
-        form.append("check_domains", String(checkDomains));
         done = await upload<ImportResult>(`/outreach/campaigns/${campaign.id}/recipients/import-file`, form);
       } else {
         done = await api<ImportResult>(`/outreach/campaigns/${campaign.id}/recipients/import`, {
           method: "POST",
-          body: { text, skip_recent: skipRecent, check_domains: checkDomains },
+          body: { text, skip_recent: skipRecent },
         });
       }
       setResult(done);
@@ -84,6 +83,9 @@ function Import({ campaign, onDone }: { campaign: Campaign; onDone: () => void }
         Paste email addresses in any form, or upload an Excel (.xlsx) or CSV file. Columns <b>email</b>, <b>name</b>, <b>company</b> are recognised; any other column becomes a{" "}
         <code>{"{{variable}}"}</code>. Columns <b>Follow up 1</b> and <b>Follow up 2</b> give each person their own follow-ups, sent after the days set in Email settings. <b>Already written your emails?</b> Use two columns, the address and the whole email: they are sent exactly as written. A first line like{" "}
         <code>Subject: Hello</code> becomes the subject; a <b>subject</b> column works too.
+      </p>
+      <p className="mb-3 text-sm text-stone-600">
+        Every address is checked first. One that would bounce (bad format, a domain that cannot receive mail, a throwaway inbox, a misspelt domain like gmial.com) is not added; it shows under rejected with the reason.
       </p>
       <Textarea
         rows={7}
@@ -105,10 +107,13 @@ function Import({ campaign, onDone }: { campaign: Campaign; onDone: () => void }
           <input type="checkbox" checked={skipRecent} onChange={(e) => setSkipRecent(e.target.checked)} className="accent-brand-600" />
           Hold back people written to recently
         </label>
-        <label className="inline-flex items-center gap-2">
-          <input type="checkbox" checked={checkDomains} onChange={(e) => setCheckDomains(e.target.checked)} className="accent-brand-600" />
-          Check that the domain can receive mail
-        </label>
+        <button
+          type="button"
+          onClick={() => download("/outreach/recipients/sample.xlsx", "recipients-sample.xlsx").catch((e) => setError((e as Error).message))}
+          className="text-sm font-medium text-brand-700 hover:underline"
+        >
+          Download a ready-made Excel sheet
+        </button>
         {excel && <span className="font-mono text-xs text-stone-600">{excel.name} ready</span>}
         <span className="flex-1" />
         <Button variant="primary" loading={busy} disabled={!excel && text.trim().length < 3} onClick={run}>
@@ -492,6 +497,9 @@ export default function CampaignPage() {
         <Button loading={busy === "export"} disabled={locked || total === 0} onClick={exportCsv}>
           Export CSV
         </Button>
+        {(campaign.counts.pending ?? 0) > 0 && (
+          <ValidatePending campaignId={campaign.id} onDone={() => { reload(); setVersion((v) => v + 1); }} />
+        )}
         <span className="flex-1" />
         {campaign.status !== "cancelled" && (
           <Button variant="danger" loading={busy === "cancel"} disabled={locked} onClick={() => act("cancel", "cancel", "Cancel this campaign? Emails not yet sent will not be sent until you run it again.")}>

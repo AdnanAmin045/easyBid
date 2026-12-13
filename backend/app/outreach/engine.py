@@ -21,7 +21,7 @@ from app.jobs.gmail import Attachment, GmailError
 from app.jobs.models import ApplicationStatus, GmailAccount, JobApplication, JobResume
 from app.jobs.schemas import JobSettings
 from app.models import utcnow
-from app.outreach import render, writer
+from app.outreach import leads, render, verify, writer
 from app.outreach.models import Campaign, CampaignStatus, Recipient, RecipientStatus, Suppression
 from app.outreach.schemas import OutreachSettings
 from app.services import store
@@ -39,6 +39,7 @@ WARMUP_STEP = 10  # emails more per day while a campaign warms up
 GENERATE_PER_TICK = 2
 CHECKS_PER_TICK = 5
 MIN_SENT_FOR_BOUNCE_RATE = 10
+UNVERIFIED_RETRY = timedelta(minutes=30)  # an address whose domain could not be looked up waits this long
 DEFAULT_SHEET_DAYS = [3, 4]
 AUTO_REPLY = "auto_reply"  # an outcome, not a status: only a machine answered. Follow-ups stop, nobody counts as replied.
 # Domains many unrelated senders share: an answer from "someone else at this domain" means nothing there.
@@ -623,6 +624,20 @@ async def _deliver(js, session: AsyncSession, campaign: Campaign, recipient: Rec
         _release(campaign)
         await session.commit()
         return False
+    # The address is checked again right before the first email: it may have been added before the checks
+    # existed, or its domain may have stopped taking mail since. Never risk a bounce on it.
+    why = verify.problem(await verify.check(recipient.email, js.lookup))
+    if why == verify.UNVERIFIED:
+        recipient.status, recipient.attempts = RecipientStatus.PENDING, recipient.attempts - 1
+        recipient.retry_at, recipient.error = now + UNVERIFIED_RETRY, f"{why}, trying again later"
+        _release(campaign)
+        await session.commit()
+        return False
+    if why:
+        recipient.status, recipient.error = RecipientStatus.SKIPPED, f"Not sent, would bounce: {why}"
+        _release(campaign)
+        await session.commit()
+        return False
     if not recipient.allow_recent:
         reason = (await replied_before(session, [recipient.email], exclude_recipient=recipient.id)).get(recipient.email)
         reason = reason or await contacted_recently(session, recipient.email, s.skip_recent_days, exclude_recipient=recipient.id)
@@ -885,6 +900,7 @@ async def check_replies(js, now: datetime) -> None:
                 _stop_for_auto_reply(session, recipient, sender, now)
             elif outcome == RecipientStatus.REPLIED:
                 recipient.status, recipient.error = RecipientStatus.REPLIED, _answered_from(recipient, sender)
+                leads.on_reply(recipient, now)
                 store.log_event(session, "outreach_reply", f"{recipient.email} replied")
         await session.flush()
         for campaign_id, reason in broken.items():
@@ -964,4 +980,8 @@ async def tick(js, now: datetime | None = None) -> int:
         await replies.tick(js, now)
     except Exception:  # whatever goes wrong there, the sender above keeps working
         logger.exception("The reply assistant failed")
+    try:
+        await leads.send_reminders(js, now)
+    except Exception:
+        logger.exception("Lead reminders failed")
     return sent

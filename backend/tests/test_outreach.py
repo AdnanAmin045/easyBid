@@ -229,8 +229,10 @@ async def test_template_campaign_sends_each_personalised_email_with_a_pause_betw
     client, js = outreach
     campaign = await make_campaign(client)
     result = await import_text(client, campaign["id"], LIST + "ann.lee@acmelabs.io,Dup,\nx@deadmail.dev,Dead,Dead Inc\nnope,,\n")
-    assert (result["added"], result["held_back"], result["rejected_total"]) == (4, 1, 2)
-    assert result["rejected"][0]["reason"] in ("Not a valid email address", "Duplicate in this list")
+    # An address whose domain cannot receive mail is not added at all.
+    assert (result["added"], result["held_back"], result["rejected_total"]) == (3, 0, 3)
+    dead = [r for r in result["rejected"] if r["value"] == "x@deadmail.dev"]
+    assert dead and dead[0]["reason"].startswith("Not added, would bounce") and "cannot receive email" in dead[0]["reason"]
 
     # Nothing can start before Gmail is connected.
     res = await client.post(f"/api/outreach/campaigns/{campaign['id']}/start")
@@ -262,9 +264,7 @@ async def test_template_campaign_sends_each_personalised_email_with_a_pause_betw
     assert "your team" not in mails[1].get_content() and "Globex" in mails[1].get_content()
 
     done = (await client.get(f"/api/outreach/campaigns/{campaign['id']}")).json()
-    assert done["status"] == "completed" and done["counts"] == {"sent": 3, "skipped": 1}
-    held = await recipients(client, campaign["id"], status="skipped")
-    assert "cannot receive email" in held[0]["error"]
+    assert done["status"] == "completed" and done["counts"] == {"sent": 3}
 
 
 async def test_prebuilt_emails_from_a_sheet_are_sent_as_written(outreach, google):
@@ -859,3 +859,78 @@ async def test_import_warns_when_a_long_text_column_was_not_taken_as_the_message
     assert res["warnings"] and "'notes'" in res["warnings"][0]
     ok = await make_campaign(client, name="Fine")
     assert (await import_text(client, ok["id"], f"email,email_content\nann@acmelabs.io,{long_text}\n"))["warnings"] == []
+
+
+# --- addresses that would bounce -------------------------------------------------
+
+
+async def test_addresses_that_would_bounce_are_never_added_or_sent_to(outreach, google, sv):
+    client, js = outreach
+    await connect_gmail(client)
+    campaign = await make_campaign(client)
+    text = "ann@acmelabs.io\nbob@gmial.com\ncarol@mailinator.com\ndan@deadmail.dev\n"
+    result = await import_text(client, campaign["id"], text)
+    assert result["added"] == 1
+    reasons = {r["value"]: r["reason"] for r in result["rejected"]}
+    assert "typo of gmail.com" in reasons["bob@gmial.com"] and "Throwaway" in reasons["carol@mailinator.com"]
+    assert "cannot receive email" in reasons["dan@deadmail.dev"]
+
+    # An address added before these checks existed is caught right before its first email.
+    async with sv.sessions() as session:
+        session.add(Recipient(campaign_id=campaign["id"], position=0, email="old@deadmail.dev"))
+        await session.commit()
+    await start(client, campaign["id"])
+    for i in range(4):
+        await engine.tick(js, now=at(i * 61))
+    assert [m["To"] for m in sent_mail(google)] == ["ann@acmelabs.io"]
+    held = await recipients(client, campaign["id"], status="skipped")
+    assert held[0]["email"] == "old@deadmail.dev" and held[0]["error"].startswith("Not sent, would bounce")
+
+    # Editing an address to one that would bounce is refused.
+    res = await client.patch(f"/api/outreach/campaigns/{campaign['id']}/recipients/{held[0]['id']}", json={"email": "old@gmial.com"})
+    assert res.status_code == 422 and "typo of gmail.com" in res.text
+
+
+async def test_a_domain_that_cannot_be_looked_up_is_not_sent_to_now_but_later(outreach, google):
+    client, js = outreach
+    await connect_gmail(client)
+    campaign = await make_campaign(client)
+    await import_text(client, campaign["id"], "ann@acmelabs.io")
+    await start(client, campaign["id"])
+    real = js.lookup
+
+    async def broken(domain):
+        raise RuntimeError("DNS down")
+
+    js.lookup = broken
+    try:
+        assert await engine.tick(js, now=at(0)) == 0
+    finally:
+        js.lookup = real
+    waiting = await recipients(client, campaign["id"], status="pending")
+    assert waiting and "trying again later" in waiting[0]["error"] and not google.sent
+    assert await engine.tick(js, now=at(31 * 60)) == 1
+
+
+async def test_waiting_addresses_that_would_bounce_are_removed_from_existing_campaigns(outreach, sv):
+    client, js = outreach
+    first = await make_campaign(client, name="First")
+    second = await make_campaign(client, name="Second")
+    await import_text(client, first["id"], "ann@acmelabs.io")
+    async with sv.sessions() as session:
+        session.add_all([
+            Recipient(campaign_id=first["id"], position=5, email="x@deadmail.dev"),
+            Recipient(campaign_id=second["id"], position=1, email="y@gmial.com"),
+            Recipient(campaign_id=second["id"], position=2, email="sent@deadmail.dev", status="sent"),
+        ])
+        await session.commit()
+
+    one = (await client.post(f"/api/outreach/campaigns/{first['id']}/recipients/validate")).json()
+    assert (one["checked"], one["removed"]) == (2, 1) and one["removed_list"][0]["email"] == "x@deadmail.dev"
+
+    every = (await client.post("/api/outreach/recipients/validate")).json()
+    assert every["removed"] == 1 and every["removed_list"][0] == {
+        "campaign_id": second["id"], "campaign": "Second", "email": "y@gmial.com", "reason": "gmial.com looks like a typo of gmail.com",
+    }
+    # Someone already written to is never touched.
+    assert [r["email"] for r in await recipients(client, second["id"])] == ["sent@deadmail.dev"]

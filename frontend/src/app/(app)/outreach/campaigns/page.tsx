@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Progress } from "@/components/campaign-progress";
 import { ListBody, Pagination, SearchInput, emptyMessage } from "@/components/list";
+import { ValidatePending } from "@/components/validate-pending";
 import { Badge, Button, Empty, Notice, PageHeader, Select } from "@/components/ui";
 import { download, timeAgo, usePaged, type CampaignListItem } from "@/lib/api";
 
@@ -11,7 +12,7 @@ const STATUSES = ["", "draft", "running", "paused", "completed", "cancelled"];
 
 export default function CampaignsPage() {
   const [status, setStatus] = useState("");
-  const { data, error, loading, fetching, setPage, q, search } = usePaged<CampaignListItem>("/outreach/campaigns", { filters: { status } });
+  const { data, error, loading, fetching, setPage, q, search, reload } = usePaged<CampaignListItem>("/outreach/campaigns", { filters: { status } });
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const exportContacted = async () => {
@@ -46,6 +47,7 @@ export default function CampaignsPage() {
             <Button loading={exporting} onClick={exportContacted} title="Every address already written to, plus the do-not-contact list, to check new leads against">
               Export contacted
             </Button>
+            <ValidatePending onDone={reload} />
             <Link href="/outreach/campaigns/new">
               <Button variant="primary">New campaign</Button>
             </Link>

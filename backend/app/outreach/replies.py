@@ -26,7 +26,7 @@ from app.jobs.gmail import GmailError, Incoming
 from app.jobs.mailbox import open_mailbox
 from app.jobs.models import JobProfileItem
 from app.models import utcnow
-from app.outreach import engine
+from app.outreach import engine, leads
 from app.outreach.models import Campaign, OutreachReply, Recipient, RecipientStatus, ReplyStatus, Suppression
 from app.outreach.schemas import OutreachSettings
 from app.services import store
@@ -237,6 +237,7 @@ async def scan_recipient(js, recipient_id: int, now: datetime) -> int:
                 row.status, row.reason = ReplyStatus.DISMISSED, "Older than 7 days when the assistant first saw it"
             known.update({message.id, message.rfc_id})
             theirs_before.append(message.date)
+            leads.on_reply(recipient, message.date)
             latest = max(latest, message.date) if latest else message.date
             try:
                 async with session.begin_nested():
@@ -492,6 +493,7 @@ async def close_reply(session: AsyncSession, reply: OutreachReply, intent: str, 
     reply.draft_body = reply.draft_subject = ""
     reply.auto_safe, reply.retry_at, reply.send_after = False, None, None
     label = "Asked to stop (reply)" if intent == "unsubscribe" else "Not interested (reply)"
+    leads.on_intent(reply.recipient, intent, utcnow())
     await _suppress(session, {reply.from_email, reply.recipient.email}, label)
     store.log_event(session, "outreach_reply_closed", f"{reply.recipient.email}: {label.lower()}")
 
@@ -607,6 +609,7 @@ async def draft_reply(js, reply_id: int, now: datetime | None = None, force: boo
         else:
             needs_human = decision.needs_human or decision.intent in HUMAN_INTENTS or not decision.body
             reply.intent = decision.intent
+            leads.on_intent(recipient, decision.intent, now)
             reply.draft_subject = reply_subject(reply.subject, recipient.sent_subject)
             reply.draft_body = decision.body
             reply.reason = decision.reason

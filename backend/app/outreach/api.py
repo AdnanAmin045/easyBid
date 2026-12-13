@@ -1,6 +1,5 @@
 """HTTP API of the Outreach service, under /api/outreach."""
 
-import asyncio
 import csv
 import io
 from datetime import timedelta
@@ -8,12 +7,11 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.jobs import extract as extraction
 from app.jobs import gmail as gmail_lib
 from app.jobs import accounts
 from app.jobs.api import JobServices, job_services
@@ -21,11 +19,12 @@ from app.jobs.gmail import Attachment, GmailError
 from app.jobs.mailbox import open_mailbox
 from app.jobs.models import GmailAccount, JobResume
 from app.models import utcnow
-from app.outreach import engine, importer, render, replies, writer
+from app.outreach import engine, importer, leads, render, replies, sample, verify, writer
 from app.outreach import schemas
 from app.outreach.models import (
     Campaign,
     CampaignStatus,
+    LeadStage,
     OutreachReply,
     OutreachTemplate,
     Recipient,
@@ -477,6 +476,16 @@ async def cancel_campaign(campaign_id: int, session: AsyncSession = Depends(get_
 # --- recipients -------------------------------------------------------------------
 
 
+@router.get("/recipients/sample.xlsx")
+async def sample_recipient_sheet():
+    """A ready-made Excel sheet with every column the import reads, filled with examples."""
+    return Response(
+        sample.sample_sheet(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="recipients-sample.xlsx"'},
+    )
+
+
 @router.post("/campaigns/{campaign_id}/recipients/import", response_model=schemas.ImportOut)
 async def import_recipients(
     campaign_id: int,
@@ -485,7 +494,7 @@ async def import_recipients(
     js: JobServices = Depends(job_services),
 ):
     campaign = await _campaign(session, campaign_id)
-    return await _add_recipients(session, js, campaign, importer.parse(body.text), body.skip_recent, body.check_domains)
+    return await _add_recipients(session, js, campaign, importer.parse(body.text), body.skip_recent)
 
 
 @router.post("/campaigns/{campaign_id}/recipients/import-file", response_model=schemas.ImportOut)
@@ -493,7 +502,6 @@ async def import_recipients_file(
     campaign_id: int,
     file: UploadFile = File(...),
     skip_recent: bool = Form(True),
-    check_domains: bool = Form(True),
     session: AsyncSession = Depends(get_session),
     js: JobServices = Depends(job_services),
 ):
@@ -512,7 +520,7 @@ async def import_recipients_file(
             sheet = importer.parse(data.decode("utf-8-sig"))
         except UnicodeDecodeError:
             raise HTTPException(415, "Save the file as .xlsx or as UTF-8 CSV") from None
-    return await _add_recipients(session, js, campaign, sheet, skip_recent, check_domains)
+    return await _add_recipients(session, js, campaign, sheet, skip_recent)
 
 
 def _rewrite_recipient(recipient: Recipient, row: importer.Row) -> int:
@@ -570,7 +578,7 @@ def _import_warnings(sheet: importer.Sheet) -> list[str]:
 
 
 async def _add_recipients(
-    session: AsyncSession, js: JobServices, campaign: Campaign, sheet: importer.Sheet, skip_recent: bool, check_domains: bool
+    session: AsyncSession, js: JobServices, campaign: Campaign, sheet: importer.Sheet, skip_recent: bool
 ) -> schemas.ImportOut:
     campaign_id = campaign.id
     if len(sheet.rows) > MAX_IMPORT:
@@ -595,6 +603,19 @@ async def _add_recipients(
             rejected.append(
                 schemas.RejectedRow(line=row.line, value=row.email, reason=f"Already {known.status}, left unchanged and not written to again")
             )
+
+    # Only addresses that can receive mail join the campaign: the others are left out, each with the reason.
+    checks = await verify.check_many([r.email for r in rows], js.lookup) if rows else {}
+    deliverable = []
+    for row in rows:
+        why = verify.problem(checks[row.email])
+        if why == verify.UNVERIFIED:
+            why = f"{why}, add it again later"
+        if why:
+            rejected.append(schemas.RejectedRow(line=row.line, value=row.email, reason=f"Not added, would bounce: {why}"))
+        else:
+            deliverable.append(row)
+    rows = deliverable
     if existing_count + len(rows) > MAX_RECIPIENTS:
         raise HTTPException(413, f"A campaign holds at most {MAX_RECIPIENTS} recipients")
 
@@ -606,30 +627,12 @@ async def _add_recipients(
         recent = await engine.recent_contacts(session, addresses, s.skip_recent_days)
         recent.update(await engine.replied_before(session, addresses))  # an answer outweighs "written to recently"
 
-    bad_domains: dict[str, str] = {}
-    if check_domains and rows:
-        by_domain = {r.email.rsplit("@", 1)[1]: r.email for r in rows}
-        gate = asyncio.Semaphore(20)
-
-        async def look(email: str):
-            async with gate:
-                return await extraction.check_email(email, js.lookup)
-
-        for check in await asyncio.gather(*(look(e) for e in by_domain.values())):
-            if not check.valid:
-                bad_domains[check.email.rsplit("@", 1)[1]] = check.reason
-
     position = (await session.scalar(select(func.max(Recipient.position)).where(Recipient.campaign_id == campaign_id))) or 0
     held_back = with_own_content = with_followups = 0
     held_emails: set[str] = set()
     for row in rows:
         position += 1
-        domain = row.email.rsplit("@", 1)[1]
-        hold = (
-            "On the do-not-contact list"
-            if row.email in suppressed
-            else bad_domains.get(domain) or recent.get(row.email)
-        )
+        hold = "On the do-not-contact list" if row.email in suppressed else recent.get(row.email)
         held_back += bool(hold)
         if hold:
             held_emails.add(row.email)
@@ -694,7 +697,11 @@ def _editable_recipient(recipient: Recipient) -> None:
 
 @router.patch("/campaigns/{campaign_id}/recipients/{recipient_id}", response_model=schemas.RecipientOut)
 async def update_recipient(
-    campaign_id: int, recipient_id: int, body: schemas.RecipientPatch, session: AsyncSession = Depends(get_session)
+    campaign_id: int,
+    recipient_id: int,
+    body: schemas.RecipientPatch,
+    session: AsyncSession = Depends(get_session),
+    js: JobServices = Depends(job_services),
 ):
     recipient = await _recipient(session, campaign_id, recipient_id)
     _editable_recipient(recipient)
@@ -709,6 +716,8 @@ async def update_recipient(
         )
         if taken:
             raise HTTPException(409, "That address is already in this campaign")
+        if address[0] != recipient.email and (why := verify.problem(await verify.check(address[0], js.lookup))):
+            raise HTTPException(422, f"{address[0]} would bounce: {why}")
     if "subject" in changes:
         changes["subject"] = " ".join((changes["subject"] or "").split())
     for field, value in changes.items():
@@ -744,6 +753,50 @@ async def delete_recipient(campaign_id: int, recipient_id: int, session: AsyncSe
     _editable_recipient(recipient)
     await session.delete(recipient)
     await session.commit()
+
+
+async def _remove_undeliverable(session: AsyncSession, js: JobServices, campaign_id: int | None) -> schemas.ValidateOut:
+    """Check every address still waiting for its first email and remove the ones that would bounce.
+
+    Only "pending" rows are touched: nobody was written to yet, so nothing is lost. One being sent right now is "sending"
+    and stays. An address whose domain cannot be looked up at the moment stays too; it is checked again before sending.
+    """
+    query = select(Recipient.id, Recipient.email, Recipient.campaign_id, Campaign.name).join(Campaign).where(Recipient.status == RecipientStatus.PENDING)
+    if campaign_id is not None:
+        query = query.where(Recipient.campaign_id == campaign_id)
+    waiting = (await session.execute(query)).all()
+    checks = await verify.check_many([w.email for w in waiting], js.lookup)
+    bad, ids, unverified = [], [], 0
+    for w in waiting:
+        why = verify.problem(checks[w.email])
+        if why == verify.UNVERIFIED:
+            unverified += 1
+        elif why:
+            ids.append(w.id)
+            bad.append(schemas.RemovedRecipient(campaign_id=w.campaign_id, campaign=w.name, email=w.email, reason=why))
+    removed = 0
+    if ids:
+        for start in range(0, len(ids), 1000):
+            result = await session.execute(
+                delete(Recipient).where(Recipient.id.in_(ids[start : start + 1000]), Recipient.status == RecipientStatus.PENDING)
+            )
+            removed += result.rowcount or 0
+    _log(session, "validate", f"Checked {len(waiting)} waiting address(es), removed {removed} that would bounce, {unverified} not verifiable now")
+    await session.commit()
+    return schemas.ValidateOut(checked=len(waiting), removed=removed, unverified=unverified, removed_list=bad[:200])
+
+
+@router.post("/campaigns/{campaign_id}/recipients/validate", response_model=schemas.ValidateOut)
+async def validate_campaign_recipients(campaign_id: int, session: AsyncSession = Depends(get_session), js: JobServices = Depends(job_services)):
+    """Remove this campaign's waiting addresses that cannot receive mail."""
+    await _campaign(session, campaign_id)
+    return await _remove_undeliverable(session, js, campaign_id)
+
+
+@router.post("/recipients/validate", response_model=schemas.ValidateOut)
+async def validate_all_recipients(session: AsyncSession = Depends(get_session), js: JobServices = Depends(job_services)):
+    """The same for every campaign at once."""
+    return await _remove_undeliverable(session, js, None)
 
 
 @router.post("/campaigns/{campaign_id}/recipients/{recipient_id}/generate", response_model=schemas.RecipientOut)
@@ -911,6 +964,176 @@ async def export_contacted(
         if sup.email not in seen:
             writer_.writerow([_cell(v) for v in (sup.email, "", "", "do-not-contact", "", _iso(sup.created_at), "", "", sup.reason)])
     return _csv_response(out.getvalue(), "contacted-addresses")
+
+
+# --- leads ------------------------------------------------------------------------
+
+LEAD_FILTERS = {"active": LeadStage.ACTIVE, "all": LeadStage.ALL}
+
+
+def _leads_query(stage: str, campaign_id: int | None, due: bool, q: str):
+    query = select(Recipient, Campaign.name).join(Campaign, Campaign.id == Recipient.campaign_id)
+    query = query.where(Recipient.lead_stage.in_(LEAD_FILTERS.get(stage, (stage,))))
+    if campaign_id is not None:
+        query = query.where(Recipient.campaign_id == campaign_id)
+    if due:
+        query = query.where(Recipient.remind_at.is_not(None), Recipient.remind_at <= utcnow())
+    if q:
+        query = query.where(contains(q, Recipient.email, Recipient.name, Recipient.company, Recipient.lead_notes, Campaign.name))
+    return query
+
+
+async def _lead_out(session: AsyncSession, rows: list[tuple[Recipient, str]]) -> list[schemas.LeadOut]:
+    """Each lead with their latest message and how many of their messages still wait for an answer."""
+    ids = [r.id for r, _ in rows]
+    latest: dict[int, OutreachReply] = {}
+    waiting: dict[int, int] = {}
+    if ids:
+        for reply in await session.scalars(
+            select(OutreachReply)
+            .where(OutreachReply.recipient_id.in_(ids), OutreachReply.direction == "in")
+            .order_by(OutreachReply.recipient_id, OutreachReply.received_at.desc())
+            .distinct(OutreachReply.recipient_id)
+        ):
+            latest[reply.recipient_id] = reply
+        waiting = dict(
+            (
+                await session.execute(
+                    select(OutreachReply.recipient_id, func.count())
+                    .where(OutreachReply.recipient_id.in_(ids), OutreachReply.direction == "in", OutreachReply.status.in_(ReplyStatus.OPEN))
+                    .group_by(OutreachReply.recipient_id)
+                )
+            ).all()
+        )
+    now = utcnow()
+    out = []
+    for r, campaign_name in rows:
+        last = latest.get(r.id)
+        out.append(
+            schemas.LeadOut(
+                id=r.id, campaign_id=r.campaign_id, campaign_name=campaign_name, email=r.email, name=r.name, company=r.company,
+                stage=r.lead_stage, stage_by=r.lead_stage_by, stage_at=r.lead_stage_at, notes=r.lead_notes, value=r.lead_value,
+                last_reply_at=r.last_reply_at, remind_at=r.remind_at, reminder_due=bool(r.remind_at and r.remind_at <= now),
+                gmail_thread_id=r.gmail_thread_id, last_message=(last.body[:300] if last else ""), last_intent=(last.intent if last else ""),
+                open_replies=waiting.get(r.id, 0),
+            )
+        )
+    return out
+
+
+@router.get("/leads", response_model=Page[schemas.LeadOut])
+async def list_leads(
+    stage: Literal["active", "all", "new", "interested", "meeting", "proposal", "won", "lost"] = "active",
+    campaign_id: int | None = None,
+    due: bool = False,
+    params: PageParams = Depends(),
+    session: AsyncSession = Depends(get_session),
+):
+    """Everyone who answered, the ones with a due reminder first, then the latest conversation first."""
+    query = _leads_query(stage, campaign_id, due, params.q)
+    now = utcnow()
+    is_due = (Recipient.remind_at.is_not(None)) & (Recipient.remind_at <= now)
+    query = query.order_by(is_due.desc(), Recipient.last_reply_at.desc().nulls_last(), Recipient.id.desc())
+    total = await session.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
+    rows = (await session.execute(query.limit(params.page_size).offset((params.page - 1) * params.page_size))).all()
+    return {
+        "items": await _lead_out(session, [(r, n) for r, n in rows]),
+        "total": total,
+        "page": params.page,
+        "page_size": params.page_size,
+        "pages": max(-(-total // params.page_size), 1),
+    }
+
+
+@router.get("/leads/summary", response_model=schemas.LeadSummary)
+async def leads_summary(session: AsyncSession = Depends(get_session)):
+    counts = dict(
+        (await session.execute(select(Recipient.lead_stage, func.count()).where(Recipient.lead_stage != "").group_by(Recipient.lead_stage))).all()
+    )
+    values = dict(
+        (
+            await session.execute(
+                select(Recipient.lead_stage, func.coalesce(func.sum(Recipient.lead_value), 0)).where(Recipient.lead_stage != "").group_by(Recipient.lead_stage)
+            )
+        ).all()
+    )
+    due = await session.scalar(
+        select(func.count()).select_from(Recipient).where(Recipient.lead_stage != "", Recipient.remind_at.is_not(None), Recipient.remind_at <= utcnow())
+    )
+    return schemas.LeadSummary(
+        counts={stage: counts.get(stage, 0) for stage in LeadStage.ALL},
+        active=sum(counts.get(stage, 0) for stage in LeadStage.ACTIVE),
+        due=due or 0,
+        pipeline_value=float(sum(values.get(stage, 0) for stage in LeadStage.ACTIVE)),
+        won_value=float(values.get(LeadStage.WON, 0)),
+    )
+
+
+@router.get("/leads/export")
+async def export_leads(stage: str = "all", session: AsyncSession = Depends(get_session)):
+    query = _leads_query(stage if stage in LEAD_FILTERS or stage in LeadStage.ALL else "all", None, False, "")
+    rows = (await session.execute(query.order_by(Recipient.last_reply_at.desc().nulls_last(), Recipient.id.desc()))).all()
+    out = io.StringIO()
+    writer_ = csv.writer(out)
+    writer_.writerow(["email", "name", "company", "stage", "value_usd", "last_reply_at", "remind_at", "campaign", "notes"])
+    for r, campaign_name in rows:
+        writer_.writerow(
+            [_cell(v) for v in (r.email, r.name, r.company, r.lead_stage, r.lead_value, _iso(r.last_reply_at), _iso(r.remind_at), campaign_name, r.lead_notes)]
+        )
+    return _csv_response(out.getvalue(), "leads")
+
+
+@router.get("/leads/{recipient_id}", response_model=schemas.LeadDetail)
+async def get_lead(recipient_id: int, session: AsyncSession = Depends(get_session)):
+    found = await leads.lead_of(session, recipient_id)
+    if found is None:
+        raise HTTPException(404, "Lead not found")
+    recipient, campaign_name = found
+    base = (await _lead_out(session, [found]))[0]
+    thread = list(await session.scalars(select(OutreachReply).where(OutreachReply.recipient_id == recipient_id).order_by(OutreachReply.received_at, OutreachReply.id)))
+    logged = {m.message_key for m in thread if m.direction == "out"}
+    messages = [
+        schemas.LeadMessage(
+            direction=m.direction, from_email=m.from_email, subject=m.subject, body=m.body, at=m.received_at,
+            reply_id=m.id if m.direction == "in" else None, status=m.status if m.direction == "in" else "",
+        )
+        for m in thread
+    ]
+    # Answers sent through the assistant are kept on the message they answer, unless the mailbox copy is logged already.
+    for m in thread:
+        if m.direction != "in" or m.sent_at is None or (m.sent_message_key and m.sent_message_key in logged):
+            continue
+        messages.append(
+            schemas.LeadMessage(direction="out", from_email="", subject=m.draft_subject, body=m.draft_body, at=m.sent_at, status="sent")
+        )
+    messages.sort(key=lambda m: m.at)
+    return schemas.LeadDetail(**base.model_dump(), first_subject=recipient.sent_subject, first_sent_at=recipient.sent_at, messages=messages)
+
+
+@router.patch("/leads/{recipient_id}", response_model=schemas.LeadOut)
+async def update_lead(recipient_id: int, body: schemas.LeadPatch, session: AsyncSession = Depends(get_session)):
+    """Change the stage, notes, value or reminder. Anyone written to can be made a lead by hand, for example after a call."""
+    found = await leads.lead_of(session, recipient_id)
+    if found is None:
+        raise HTTPException(404, "Lead not found")
+    recipient, _ = found
+    changes = body.model_dump(exclude_unset=True)
+    if not recipient.lead_stage and recipient.status not in RecipientStatus.DELIVERED:
+        raise HTTPException(409, "Nothing was sent to this person yet, so they cannot be a lead")
+    if not recipient.lead_stage and not changes.get("stage"):
+        raise HTTPException(409, "Choose a stage first to make this person a lead")
+    now = utcnow()
+    if changes.get("stage"):
+        leads.set_by_you(recipient, changes["stage"], now)
+    if "notes" in changes:
+        recipient.lead_notes = (changes["notes"] or "").strip()
+    if "value" in changes:
+        recipient.lead_value = changes["value"]
+    if "remind_at" in changes:
+        recipient.remind_at, recipient.reminded_at = changes["remind_at"], None
+    _log(session, "lead", f"{recipient.email}: lead updated ({', '.join(sorted(changes)) or 'nothing'})")
+    await session.commit()
+    return (await _lead_out(session, [found]))[0]
 
 
 # --- do-not-contact list ----------------------------------------------------------

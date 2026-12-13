@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -29,6 +29,20 @@ class RecipientStatus:
 
     # A message left Gmail for these.
     DELIVERED = (SENT, REPLIED, BOUNCED)
+
+
+class LeadStage:
+    """Where a conversation with someone who answered stands. "" means they are not a lead (yet)."""
+
+    NEW = "new"  # answered, not looked at yet
+    INTERESTED = "interested"
+    MEETING = "meeting"  # a call or meeting is asked for or booked
+    PROPOSAL = "proposal"  # a quote or proposal went out
+    WON = "won"
+    LOST = "lost"
+
+    ALL = (NEW, INTERESTED, MEETING, PROPOSAL, WON, LOST)
+    ACTIVE = (NEW, INTERESTED, MEETING, PROPOSAL)
 
 
 class Campaign(Base):
@@ -115,6 +129,16 @@ class Recipient(Base):
     sent_subject: Mapped[str] = mapped_column(String(300), default="")
     rfc_id: Mapped[str] = mapped_column(String(300), default="")  # Message-ID header of the latest email
     checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # last look for a reply or bounce
+    # The lead, once they answered (see LeadStage). The assistant moves the stage from what they write; once you
+    # set it yourself ("you"), it is never changed for you.
+    lead_stage: Mapped[str] = mapped_column(String(20), default="", index=True)
+    lead_stage_by: Mapped[str] = mapped_column(String(3), default="")  # "ai" or "you"
+    lead_stage_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    lead_notes: Mapped[str] = mapped_column(Text, default="")
+    lead_value: Mapped[float | None] = mapped_column(Float)  # what the deal is worth, in USD
+    last_reply_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when they last wrote
+    remind_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)  # when to be reminded to follow up
+    reminded_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when that reminder went out
     reply_scan_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when the reply assistant reads this thread next
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)

@@ -637,6 +637,50 @@ export interface OutreachRecipient {
   created_at: string;
 }
 
+export type LeadStage = "new" | "interested" | "meeting" | "proposal" | "won" | "lost";
+
+export interface Lead {
+  id: number;
+  campaign_id: number;
+  campaign_name: string;
+  email: string;
+  name: string;
+  company: string;
+  stage: LeadStage;
+  stage_by: "ai" | "you" | "";
+  stage_at: string | null;
+  notes: string;
+  value: number | null;
+  last_reply_at: string | null;
+  remind_at: string | null;
+  reminder_due: boolean;
+  gmail_thread_id: string | null;
+  last_message: string;
+  last_intent: string;
+  open_replies: number;
+}
+
+export interface LeadDetail extends Lead {
+  first_subject: string;
+  first_sent_at: string | null;
+  messages: { direction: "in" | "out"; from_email: string; subject: string; body: string; at: string; reply_id: number | null; status: string }[];
+}
+
+export interface LeadSummary {
+  counts: Record<LeadStage, number>;
+  active: number;
+  due: number;
+  pipeline_value: number;
+  won_value: number;
+}
+
+export interface ValidateResult {
+  checked: number;
+  removed: number;
+  unverified: number;
+  removed_list: { campaign_id: number; campaign: string; email: string; reason: string }[];
+}
+
 export interface ImportResult {
   added: number;
   updated: number;
