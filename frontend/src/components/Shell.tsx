@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Loading } from "@/components/ui";
-import { clearToken, getToken } from "@/lib/api";
+import { api, clearToken, getToken, useApi } from "@/lib/api";
 
 interface NavItem {
   href: string;
@@ -134,6 +134,18 @@ export default function Shell({ children }: { children: ReactNode }) {
   const signedIn = useSyncExternalStore(noopSubscribe, () => Boolean(getToken()), () => null);
   // Sections the user opened or closed by hand; the one that holds the current page is open unless closed on purpose.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const health = useApi<{ mail_live: boolean }>(signedIn ? "/health" : null);
+  const sending = useApi<{ stopped: boolean }>(signedIn ? "/outreach/sending" : null);
+
+  async function setStopped(stopped: boolean) {
+    if (!stopped && !window.confirm("Resume sending? Running campaigns, follow-ups and automatic replies go out again.")) return;
+    try {
+      await api("/outreach/sending", { method: "PUT", body: { stopped } });
+    } catch (e) {
+      window.alert(`Could not ${stopped ? "stop" : "resume"} sending: ${(e as Error).message}`);
+    }
+    sending.reload();
+  }
 
   useEffect(() => {
     if (signedIn === false) router.replace("/login");
@@ -263,7 +275,25 @@ export default function Shell({ children }: { children: ReactNode }) {
               </>
             )}
           </div>
+          {sending.data && !sending.data.stopped && (
+            <button type="button" onClick={() => setStopped(true)} className="ml-auto shrink-0 rounded-[8px] px-2.5 py-1 text-xs font-medium text-red-700 ring-1 ring-inset ring-red-200 hover:bg-red-50">
+              Stop all sending
+            </button>
+          )}
         </header>
+        {sending.data?.stopped && (
+          <div role="alert" className="flex flex-wrap items-center justify-center gap-3 bg-red-100 px-4 py-2 text-sm font-medium text-red-900">
+            All sending is stopped. Reply checks carry on; campaigns keep their own status.
+            <button type="button" onClick={() => setStopped(false)} className="rounded-[8px] bg-white px-2.5 py-1 text-xs font-semibold text-red-800 ring-1 ring-inset ring-red-300 hover:bg-red-50">
+              Resume sending
+            </button>
+          </div>
+        )}
+        {health.data && !health.data.mail_live && (
+          <div role="status" className="bg-amber-100 px-4 py-2 text-center text-sm font-medium text-amber-900">
+            Dry run: no email is sent from here, and campaigns, follow-ups and LinkedIn posts do not run. The live server on Render does the sending.
+          </div>
+        )}
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-7 md:px-8">
           <div key={pathname} className="animate-rise">
             {children}

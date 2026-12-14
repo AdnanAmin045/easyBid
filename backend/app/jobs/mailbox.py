@@ -25,6 +25,7 @@ from app.jobs.models import GmailAccount
 TIMEOUT = 30
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 HEADERS = "FROM AUTO-SUBMITTED PRECEDENCE LIST-UNSUBSCRIBE"
+DRY_RUN = "Dry run: nothing was sent. Email is only sent by the live server on Render."
 
 
 class Mailbox:
@@ -57,6 +58,8 @@ class GmailMailbox(Mailbox):
         self.client, self.refresh = client, refresh_token
 
     async def send(self, message, thread_id=None):
+        if not get_env().mail_live:
+            raise GmailError(DRY_RUN)
         return await self.client.send(self.refresh, message, thread_id=thread_id)
 
     async def thread(self, thread_id):
@@ -212,6 +215,8 @@ class SmtpMailbox(Mailbox):
                 pass
 
     async def send(self, message, thread_id=None):
+        if not get_env().mail_live:
+            raise GmailError(DRY_RUN)
         await asyncio.to_thread(self._send, message)
         message_id = str(message["Message-ID"])
         return {"id": message_id, "threadId": thread_id or message_id}

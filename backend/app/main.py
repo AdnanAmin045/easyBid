@@ -144,8 +144,11 @@ async def lifespan(app: FastAPI):
     app.state.skill_cache = []
     # With EMBEDDED_SCHEDULER=false the arq worker polls, and this loop only steps in if the worker goes quiet.
     tasks = [asyncio.create_task(scheduler_loop(app.state.services, standby=not env.embedded_scheduler))]
-    tasks.append(asyncio.create_task(outreach_loop(app.state.jobs)))
-    tasks.append(asyncio.create_task(linkedin_loop(app.state.linkedin)))
+    if env.mail_live:
+        tasks.append(asyncio.create_task(outreach_loop(app.state.jobs)))
+        tasks.append(asyncio.create_task(linkedin_loop(app.state.linkedin)))
+    else:
+        logger.warning("Dry run: campaign emails, follow-ups, reply checks and LinkedIn posts are not started here")
     if env.render_external_url:
         tasks.append(asyncio.create_task(keepalive_loop(env.render_external_url)))
     yield

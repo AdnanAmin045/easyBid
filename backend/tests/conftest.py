@@ -16,6 +16,7 @@ os.environ.update(
     ADMIN_PASSWORD="secret-password",
     SECRET_KEY="test-secret-key-that-is-long-enough-for-hs256",
     EMBEDDED_SCHEDULER="false",
+    MAIL_MODE="live",  # every mail server in the tests is a fake
     TELEGRAM_BOT_TOKEN="",
 )
 

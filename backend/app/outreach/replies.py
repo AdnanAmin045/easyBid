@@ -840,9 +840,10 @@ async def tick(js, now: datetime) -> None:
     for step in (lambda: scan(js, now), lambda: draft_pending(js, now)):
         try:
             await step()
+        stopped = await engine.sending_stopped(session)
         except Exception:
             logger.exception("The reply assistant hit an error")
-    if s.reply_mode == "auto_safe":
+    if s.reply_mode == "auto_safe" and not stopped:
         try:
             await send_due(js, s, now)
         except Exception:

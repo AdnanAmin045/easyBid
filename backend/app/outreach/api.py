@@ -11,12 +11,13 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_env
 from app.db import get_session
 from app.jobs import gmail as gmail_lib
 from app.jobs import accounts
 from app.jobs.api import JobServices, job_services
 from app.jobs.gmail import Attachment, GmailError
-from app.jobs.mailbox import open_mailbox
+from app.jobs.mailbox import DRY_RUN, open_mailbox
 from app.jobs.models import GmailAccount, JobResume
 from app.models import utcnow
 from app.outreach import engine, importer, leads, render, replies, sample, verify, writer
@@ -858,6 +859,20 @@ async def preview(
     )
 
 
+@router.get("/sending")
+async def sending(session: AsyncSession = Depends(get_session)) -> dict:
+    return {"stopped": await engine.sending_stopped(session)}
+
+
+@router.put("/sending")
+async def set_sending(body: schemas.SendingIn, session: AsyncSession = Depends(get_session)) -> dict:
+    """The "Stop all sending" switch: no campaign email, follow-up or reply goes out while it is on."""
+    await store.set_config(session, engine.SENDING_KEY, {"stopped": body.stopped})
+    store.log_event(session, "sending", "All sending stopped" if body.stopped else "Sending resumed")
+    await session.commit()
+    return {"stopped": body.stopped}
+
+
 @router.post("/campaigns/{campaign_id}/test-send")
 async def test_send(
     campaign_id: int,
@@ -866,6 +881,10 @@ async def test_send(
     js: JobServices = Depends(job_services),
 ) -> dict:
     """Send one rendered email to your own Gmail address, to see it as the recipient will."""
+    if not get_env().mail_live:
+        raise HTTPException(409, DRY_RUN)
+    if await engine.sending_stopped(session):
+        raise HTTPException(409, engine.STOPPED)
     campaign = await _campaign(session, campaign_id)
     account = await accounts.resolve(session, campaign.gmail_account_id)
     if account is None:
@@ -1260,6 +1279,10 @@ async def update_reply(reply_id: int, body: schemas.ReplyPatch, session: AsyncSe
 
 @router.post("/replies/{reply_id}/send", response_model=schemas.ReplyOut)
 async def send_reply(reply_id: int, js: JobServices = Depends(job_services), session: AsyncSession = Depends(get_session)):
+    if not get_env().mail_live:
+        raise HTTPException(409, DRY_RUN)
+    if await engine.sending_stopped(session):
+        raise HTTPException(409, engine.STOPPED)
     await _reply(session, reply_id)
     try:
         return await replies.send_reply(js, reply_id)

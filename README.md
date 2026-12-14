@@ -24,7 +24,7 @@ The Jobs service lives in `backend/app/jobs/` with its own tables (`job_*`), API
 
 ## Run locally
 
-Backend (uses your Supabase database and polls inside the web process, so no Redis is needed):
+Backend (uses your Supabase database and polls inside the web process, so no Redis is needed). Outside Render it runs as a **dry run**: it sends no email and does not start campaigns, follow-ups, reply checks or LinkedIn posting, because it shares the live database. `MAIL_MODE=live` overrides this, so use it only on purpose):
 
 ```bash
 cd backend

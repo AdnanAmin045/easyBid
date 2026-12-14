@@ -291,6 +291,8 @@ async def check_replies(js, now: datetime) -> None:
 async def tick(js, now: datetime | None = None) -> int:
     now = now or utcnow()
     await _recover(js, now)
-    sent = await send_due(js, now)
+    async with js.sessions() as session:
+        stopped = await engine.sending_stopped(session)
+    sent = 0 if stopped else await send_due(js, now)
     await check_replies(js, now)
     return sent

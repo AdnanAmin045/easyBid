@@ -313,6 +313,10 @@ class Preview(BaseModel):
     step: int = 0  # 0 is the first email, 1 the first follow-up, ...
 
 
+class SendingIn(BaseModel):
+    stopped: bool
+
+
 class TestSendIn(BaseModel):
     recipient_id: int | None = None
 

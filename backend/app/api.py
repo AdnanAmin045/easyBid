@@ -7,6 +7,7 @@ from sqlalchemy import Text, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
+from app.config import get_env
 from app.db import get_session
 from app.pagination import Page, PageParams, contains, paginate
 from app.models import EventLog, ProfileItem, Project, ProjectStatus, Prompt, Proposal, ProposalStatus, utcnow
@@ -29,7 +30,7 @@ def services(request: Request) -> Services:
 
 @public.get("/health")
 async def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "mail_live": get_env().mail_live}
 
 
 @public.post("/auth/login", response_model=schemas.TokenOut)
