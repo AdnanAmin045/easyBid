@@ -22,7 +22,7 @@ RESTRICTIONS = "restrictions"
 # Settings the loops read many times a minute but people change rarely. Each read is sent from the database, and that
 # traffic (egress) is billed, so they are kept here for a little while. A change made in this process is seen at once;
 # one made by another process within CACHE_SECONDS. State the loops coordinate through (runtime, claims) is never kept.
-CACHED_KEYS = {SETTINGS, ACCOUNT, "outreach_settings", "jobs_settings", "contest_settings"}
+CACHED_KEYS = {SETTINGS, ACCOUNT, "outreach_settings", "jobs_settings"}
 CACHE_SECONDS = 30.0
 _cache: dict[str, tuple[float, dict]] = {}
 _generation = 0  # moves on every change, so a read that raced a save does not keep the old value
