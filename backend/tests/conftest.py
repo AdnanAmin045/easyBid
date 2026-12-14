@@ -16,6 +16,7 @@ os.environ.update(
     ADMIN_PASSWORD="secret-password",
     SECRET_KEY="test-secret-key-that-is-long-enough-for-hs256",
     EMBEDDED_SCHEDULER="false",
+    MAIL_MODE="live",  # every mail server in the tests is a fake
     TELEGRAM_BOT_TOKEN="",
 )
 
@@ -29,7 +30,6 @@ from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.contests import models as _contest_models  # noqa: F401  (registers the contests table)
 from app.db import build_test_engine
 from app.jobs import models as _jobs_models  # noqa: F401  (registers the Jobs tables)
 from app.linkedin import models as _linkedin_models  # noqa: F401  (registers the LinkedIn tables)
@@ -50,6 +50,9 @@ command.upgrade(Config(str(Path(__file__).parent.parent / "alembic.ini")), "head
 class FakeLLM:
     def problem(self, s):
         return None
+
+    def usage(self):
+        return {"day": "", "used": {}}
 
     def __init__(self):
         self.apply = True
@@ -95,6 +98,9 @@ class FakeFreelancer:
             self.self_calls += 1
             return self._ok(self.account)
         if path.endswith("/projects/active/"):
+            if request.url.params.get("upgrade_details") != "true":
+                # Like Freelancer: without upgrade_details, pf_only is not reported.
+                return self._ok({"projects": [{**p, "upgrades": {k: v for k, v in (p.get("upgrades") or {}).items() if k != "pf_only"}} for p in self.projects]})
             return self._ok({"projects": self.projects})
         if path.endswith("/bids/") and request.method == "POST":
             if self.bid_error:

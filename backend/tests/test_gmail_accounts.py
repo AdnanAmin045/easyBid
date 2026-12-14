@@ -113,6 +113,26 @@ async def test_limits_are_counted_for_each_gmail_on_its_own(outreach, google):
     assert "Account limit reached" in state["waiting"] and "me@gmail.com" in state["waiting"]
 
 
+
+async def test_a_revoked_gmail_pauses_only_the_campaigns_that_send_from_it(outreach, google):
+    client, js = outreach
+    await connect_gmail(client)
+    work = await connect_second(client, google)
+    personal = await make_campaign(client, name="Personal")
+    business = await make_campaign(client, name="Business", gmail_account_id=work["id"])
+    await import_text(client, personal["id"], "a@acmelabs.io\nb@acmelabs.io")
+    await import_text(client, business["id"], "c@globex.io")
+    await start(client, personal["id"])
+    await start(client, business["id"])
+    google.send_error, google.send_error_token = (401, "Invalid Credentials"), "at-rt-work"
+    for i in range(3):
+        await engine.tick(js, now=at(i * 61))
+    stopped = (await client.get(f"/api/outreach/campaigns/{business['id']}")).json()
+    assert stopped["status"] == "paused" and WORK in stopped["pause_reason"] and "revoked" in stopped["pause_reason"]
+    # The other Gmail's login is fine, so its campaign carries on to the end.
+    assert (await client.get(f"/api/outreach/campaigns/{personal['id']}")).json()["status"] == "completed"
+    assert sorted(m["To"] for m in sent_mail(google)) == ["a@acmelabs.io", "b@acmelabs.io"]
+
 async def test_disconnecting_a_gmail_stops_what_depends_on_it(outreach, google):
     client, js = outreach
     await connect_gmail(client)

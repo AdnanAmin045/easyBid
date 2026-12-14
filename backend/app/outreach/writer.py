@@ -57,7 +57,7 @@ async def generate_template(
     user = f"<brief>\n{brief}\n</brief>"
     problem = ""
     for _ in range(2):
-        subject, body = _parse(await llm.complete(model=model, system=system, user=user + problem, schema=EMAIL_SCHEMA))
+        subject, body = _parse(await llm.complete(model=model, system=system, user=user + problem, schema=EMAIL_SCHEMA, purpose="outreach"))
         unknown = render.unknown_variables(subject, set(extras)) + render.unknown_variables(body, set(extras))
         if not unknown:
             return subject, body
@@ -82,7 +82,7 @@ async def write_for_recipient(
     known = "\n".join(f"{k}: {v}" for k, v in ctx.items() if v and k != "domain")
     sender = f"Sender: {sender_name}\n\n" if sender_name else ""
     user = f"{sender}<brief>\n{brief}\n</brief>\n\n<recipient>\n{known}\n</recipient>"
-    raw = await llm.complete(model=model, system=system, user=user, schema=EMAIL_SCHEMA)
+    raw = await llm.complete(model=model, system=system, user=user, schema=EMAIL_SCHEMA, purpose="outreach")
     subject, body = _parse(raw)
     if not subject or len(body) < 40:
         raise LLMError("The model returned an empty email")

@@ -70,7 +70,7 @@ async def test_every_key_out_of_quota_waits_instead_of_failing():
 
     # Everything rests now, so nothing is asked until a rest ends; single requests share the same rotation.
     with pytest.raises(LLMError) as e:
-        await llm.complete(model="gemini-flash-latest", system="", user="")
+        await llm.complete(model="gemini-flash-latest", system="", user="", purpose="outreach")
     assert e.value.transient and len(calls) == 2 * len(GEMINI_LADDER)
 
 
@@ -120,14 +120,14 @@ async def test_the_backup_answers_only_when_asked_for_and_after_everything_else(
         return "read by the backup"
 
     llm._complete = only_backup_has_quota
-    assert await llm.complete(model="gemini-flash-latest", system="", user="", backup=True) == "read by the backup"
+    assert await llm._complete_chain(["gemini-flash-latest"], backup=True, system="", messages=[]) == "read by the backup"
     assert calls[-1] == (BACKUP_MODEL, 0) and len(calls) == 2 * len(GEMINI_LADDER) + 1
 
     # Writing never asks it.
     calls.clear()
     llm._resting = {}
     with pytest.raises(LLMError):
-        await llm.complete(model="gemini-flash-latest", system="", user="")
+        await llm.complete(model="gemini-flash-latest", system="", user="", purpose="outreach")
     assert all(model != BACKUP_MODEL for model, _ in calls)
 
 
@@ -141,7 +141,7 @@ async def test_a_broken_backup_still_means_try_again_later():
 
     llm._complete = fail
     with pytest.raises(LLMError) as e:
-        await llm.complete(model="gemini-flash-latest", system="", user="", backup=True)
+        await llm._complete_chain(["gemini-flash-latest"], backup=True, system="", messages=[])
     assert e.value.transient
 
 

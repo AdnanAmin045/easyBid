@@ -25,7 +25,7 @@ from app.outreach import leads, render, verify, writer
 from app.outreach.models import Campaign, CampaignStatus, Recipient, RecipientStatus, Suppression
 from app.outreach.schemas import OutreachSettings
 from app.services import store
-from app.services.llm import LLMError
+from app.services.llm import AILimitReached, LLMError
 
 logger = logging.getLogger("easybid")
 
@@ -42,6 +42,8 @@ MIN_SENT_FOR_BOUNCE_RATE = 10
 UNVERIFIED_RETRY = timedelta(minutes=30)  # an address whose domain could not be looked up waits this long
 DEFAULT_SHEET_DAYS = [3, 4]
 AUTO_REPLY = "auto_reply"  # an outcome, not a status: only a machine answered. Follow-ups stop, nobody counts as replied.
+SENDING_KEY = "sending"  # {"stopped": true}: the "Stop all sending" switch. Campaigns keep their own status.
+STOPPED = "All sending is stopped. Press Resume sending to send again."
 # Domains many unrelated senders share: an answer from "someone else at this domain" means nothing there.
 SHARED_DOMAINS = frozenset(
     "gmail.com googlemail.com yahoo.com yahoo.co.uk ymail.com outlook.com hotmail.com live.com msn.com icloud.com me.com "
@@ -49,6 +51,10 @@ SHARED_DOMAINS = frozenset(
     "mail.com mail.ru yandex.com yandex.ru zoho.com qq.com 163.com personio.de m.personio.de greenhouse.io lever.co "
     "workable.com recruitee.com zendesk.com".split()
 )
+
+
+async def sending_stopped(session: AsyncSession) -> bool:
+    return bool((await store.get_config(session, SENDING_KEY)).get("stopped"))
 
 
 async def outreach_settings(session: AsyncSession) -> OutreachSettings:
@@ -542,8 +548,7 @@ async def _deliver_followup(js, session: AsyncSession, campaign: Campaign, recip
             settle(f"Follow-up {step + 1}: {text}", skip=True)  # it may have gone, so it is not repeated
         elif code == 401 or (code == 400 and ("revoked" in text or "expired" in text)):
             settle()
-            running = list(await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING)))
-            await _pause(session, running, _revoked_reason(account, text), js.notify)
+            await _pause(session, await _campaigns_of_mailbox(session, account, campaign.id), _revoked_reason(account, text), js.notify)
         elif code == 429 or (code == 403 and any(w in text.lower() for w in ("rate", "quota", "limit"))):
             settle()
             await _pause(session, [campaign.id], _limited_reason(account, text), js.notify)
@@ -708,8 +713,20 @@ def _limited_reason(account: GmailAccount, text: str) -> str:
 
 def _revoked_reason(account: GmailAccount, text: str) -> str:
     if account.kind == "smtp":
-        return f"{text} Fix the mailbox in Email settings, then resume."
-    return "Gmail access was revoked. Connect Gmail again, then resume."
+        return f"{account.email}: {text} Fix the mailbox in Email settings, then resume."
+    return f"Gmail access for {account.email} was revoked. Connect it again, then resume."
+
+
+async def _campaigns_of_mailbox(session: AsyncSession, account: GmailAccount, campaign_id: int) -> list[int]:
+    """Running campaigns that send from this mailbox (a Gmail and its "send as" aliases share one login), with the
+    campaign that hit the error. Campaigns on other mailboxes carry on: their login is fine."""
+    ids = await accounts.family(session, account.id)
+    default = await accounts.default_account(session)
+    uses = Campaign.gmail_account_id.in_(ids)
+    if default is not None and default.id in ids:
+        uses = or_(uses, Campaign.gmail_account_id.is_(None))  # no Gmail chosen: they send from the default one
+    running = await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING, uses))
+    return sorted({*running, campaign_id})
 
 
 async def _handle_send_error(
@@ -724,8 +741,7 @@ async def _handle_send_error(
         return
     if code == 401 or (code == 400 and ("revoked" in text or "expired" in text)):
         recipient.status, recipient.attempts = RecipientStatus.PENDING, recipient.attempts - 1
-        running = list(await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING)))
-        await _pause(session, running, _revoked_reason(account, text), js.notify)
+        await _pause(session, await _campaigns_of_mailbox(session, account, campaign.id), _revoked_reason(account, text), js.notify)
         return
     if code == 429 or (code == 403 and any(w in text.lower() for w in ("rate", "quota", "limit"))):
         recipient.status, recipient.attempts, recipient.error = RecipientStatus.PENDING, recipient.attempts - 1, text
@@ -788,6 +804,8 @@ async def generate_ahead(js, now: datetime) -> None:
         try:
             subject, body = await writer.write_for_recipient(js.llm, s.model, brief, ctx, jobs.sender_name)
             error = None
+        except AILimitReached:
+            break  # the rest wait, untouched, until the limit starts again
         except LLMError as e:
             subject = body = ""
             error = f"The AI could not write this email: {e}"
@@ -963,6 +981,8 @@ async def tick(js, now: datetime | None = None) -> int:
     await recover_stuck(js, now)
     async with js.sessions() as session:
         running = list(await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING).order_by(Campaign.id)))
+        if await sending_stopped(session):
+            running = []  # nothing goes out; reply checks below carry on
     sent = 0
     busy: set[int] = set()  # Gmail accounts that already sent this pass; the gap between two emails forbids a second
     for campaign_id in running:

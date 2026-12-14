@@ -130,6 +130,10 @@ export interface Settings {
   proposal_fallback_models: string[];
   proposal_min_chars: number;
   proposal_max_chars: number;
+  ai_limit_outreach: number;
+  ai_limit_replies: number;
+  ai_limit_jobs: number;
+  ai_limit_linkedin: number;
 }
 
 export interface Proposal {
@@ -255,6 +259,8 @@ export interface Stats {
   proposals: Record<string, number>;
   sent_today: number;
   daily_bid_cap: number;
+  ai_used: Record<string, number>;
+  ai_limits: Record<string, number>;
   awarded: number;
   prompts: { version: number; is_active: boolean; sent: number; awarded: number }[];
 }
@@ -327,73 +333,6 @@ export function usePaged<T>(path: string, options: { pageSize?: number; filters?
   if (lastPage !== undefined && page > lastPage) setPage(lastPage);
 
   return { ...result, page, setPage, q, search };
-}
-
-// --- contests -------------------------------------------------------------------
-
-export interface ContestOption {
-  name: string;
-  idea: string;
-  text: string;
-  svg: string;
-}
-
-export interface ContestDraft {
-  deliverable: "text" | "vector" | "plan";
-  summary: string;
-  requirements: string[];
-  steps: string[];
-  warnings: string[];
-  entry_title: string;
-  entry_description: string;
-  options: ContestOption[];
-}
-
-export type ContestStatus = "new" | "drafted" | "submitted" | "won" | "lost" | "dismissed";
-
-export interface Contest {
-  id: number;
-  title: string;
-  description: string;
-  url: string;
-  type: string;
-  currency: string;
-  prize: number;
-  prize_usd: number;
-  skills: string[];
-  categories: string[];
-  upgrades: string[];
-  entry_count: number;
-  ai_forbidden: boolean;
-  posted_at: string | null;
-  ends_at: string | null;
-  status: ContestStatus;
-  draft: ContestDraft | null;
-  drafted_at: string | null;
-  notes: string;
-}
-
-export interface ContestSettings {
-  auto_fetch: boolean;
-  interval_minutes: number;
-  auto_draft: boolean;
-  auto_draft_min_prize_usd: number;
-  auto_draft_guaranteed_only: boolean;
-  auto_drafts_per_day: number;
-  alerts: boolean;
-  alert_min_prize_usd: number;
-  alert_guaranteed_only: boolean;
-}
-
-export interface ContestSummary {
-  open: number;
-  drafted: number;
-  submitted: number;
-  won: number;
-  won_usd: number;
-  last_fetched_at: string | null;
-  last_error: string;
-  settings: ContestSettings;
 }
 
 // --- Jobs service ---------------------------------------------------------------
@@ -633,6 +572,7 @@ export interface OutreachRecipient {
   last_contact_at: string | null;
   followups_sent: number;
   followup_bodies: string[];
+  gmail_account_id: number | null;
   gmail_thread_id: string | null;
   created_at: string;
 }

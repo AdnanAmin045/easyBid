@@ -19,7 +19,7 @@ from app.jobs import extract as extraction
 from app.jobs import gmail as gmail_lib
 from app.jobs import schemas
 from app.jobs.gmail import Attachment, GmailClient, GmailError
-from app.jobs.mailbox import SmtpDriver, SmtpMailbox, SmtpSettings, open_mailbox
+from app.jobs.mailbox import DRY_RUN, SmtpDriver, SmtpMailbox, SmtpSettings, open_mailbox
 from app.jobs.models import ApplicationStatus, GmailAccount, JobApplication, JobProfileItem, JobPrompt, JobResume
 from app.jobs.writer import DEFAULT_PROMPT, email_problem, write_email
 from app.models import utcnow
@@ -548,6 +548,10 @@ async def send_application(
     session: AsyncSession = Depends(get_session),
     js: JobServices = Depends(job_services),
 ):
+    if not get_env().mail_live:
+        raise HTTPException(409, DRY_RUN)
+    if await outreach_engine.sending_stopped(session):
+        raise HTTPException(409, outreach_engine.STOPPED)
     s = await get_settings(session)
     application = await _application(session, application_id)
     _editable(application)

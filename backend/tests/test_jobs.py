@@ -38,7 +38,7 @@ class FakeJobLLM:
     def model_problem(self, model):
         return None
 
-    async def complete(self, *, model, system, user, schema=None, backup=False):
+    async def complete(self, *, model, system, user, purpose, schema=None):
         if "Extract the details" in system:
             if self.fail_extraction:
                 raise LLMError("quota exceeded")

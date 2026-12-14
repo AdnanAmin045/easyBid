@@ -19,12 +19,11 @@ from app.linkedin.client import AppCredentials, LinkedInClient
 from app.outreach import api as outreach_api
 from app.outreach import engine as outreach_engine
 from app.config import get_env
-from app.contests import api as contests_api
-from app.contests import service as contests_service
 from app.db import SessionLocal
 from app.services.freelancer import FreelancerClient
 from app.services.llm import LLM
 from app.services.notifier import Notifier
+from app.services import store
 from app.services.pipeline import Services, tick
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -33,7 +32,6 @@ logger = logging.getLogger("easybid")
 TICK_SECONDS = 15
 OUTREACH_TICK_SECONDS = 10
 LINKEDIN_TICK_SECONDS = 60
-CONTEST_TICK_SECONDS = 60
 KEEPALIVE_SECONDS = 300
 
 
@@ -67,8 +65,11 @@ async def scheduler_loop(sv: Services, standby: bool) -> None:
 async def outreach_loop(js: jobs_api.JobServices) -> None:
     """Sends campaign emails. Safe next to another instance: every claim is a compare-and-set in the database."""
     failures = 0
+    ai_saved: dict | None = None  # the AI counts this process last saved
     while True:
         try:
+            async with js.sessions() as session:
+                ai_saved = await store.sync_ai_usage(session, js.llm, ai_saved)
             await outreach_engine.tick(js)
             await job_followups.tick(js)
             failures = 0
@@ -99,16 +100,6 @@ async def linkedin_loop(svc: linkedin_engine.LinkedInServices) -> None:
             failures += 1
             logger.exception("LinkedIn tick failed")
         await asyncio.sleep(min(LINKEDIN_TICK_SECONDS * 2 ** min(failures, 3), 600))
-
-
-async def contest_loop(sv: Services) -> None:
-    """Reads new contests when automatic fetching is turned on in the Contests tab."""
-    while True:
-        try:
-            await contests_service.tick(sv)
-        except Exception as e:
-            logger.warning("Contests: could not fetch (%r)", e)
-        await asyncio.sleep(CONTEST_TICK_SECONDS)
 
 
 async def keepalive_loop(url: str) -> None:
@@ -157,9 +148,11 @@ async def lifespan(app: FastAPI):
     app.state.skill_cache = []
     # With EMBEDDED_SCHEDULER=false the arq worker polls, and this loop only steps in if the worker goes quiet.
     tasks = [asyncio.create_task(scheduler_loop(app.state.services, standby=not env.embedded_scheduler))]
-    tasks.append(asyncio.create_task(outreach_loop(app.state.jobs)))
-    tasks.append(asyncio.create_task(linkedin_loop(app.state.linkedin)))
-    tasks.append(asyncio.create_task(contest_loop(app.state.services)))
+    if env.mail_live:
+        tasks.append(asyncio.create_task(outreach_loop(app.state.jobs)))
+        tasks.append(asyncio.create_task(linkedin_loop(app.state.linkedin)))
+    else:
+        logger.warning("Dry run: campaign emails, follow-ups, reply checks and LinkedIn posts are not started here")
     if env.render_external_url:
         tasks.append(asyncio.create_task(keepalive_loop(env.render_external_url)))
     yield
@@ -182,7 +175,6 @@ app.include_router(router)
 app.include_router(jobs_api.public)
 app.include_router(jobs_api.router)
 app.include_router(outreach_api.router)
-app.include_router(contests_api.router)
 app.include_router(linkedin_api.public)
 app.include_router(linkedin_api.alias)
 app.include_router(linkedin_api.router)

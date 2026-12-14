@@ -44,9 +44,9 @@ class ReplyLLM(OutreachLLM):
         self.decisions: list[dict] = []
         self.reply_calls: list[dict] = []
 
-    async def complete(self, *, model, system, user, schema=None):
+    async def complete(self, *, model, system, user, purpose, schema=None):
         if "answer replies to cold outreach" not in system:
-            return await super().complete(model=model, system=system, user=user, schema=schema)
+            return await super().complete(model=model, system=system, user=user, purpose=purpose, schema=schema)
         self.reply_calls.append({"system": system, "user": user})
         if self.fail:
             raise LLMError("quota exceeded")

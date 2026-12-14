@@ -61,6 +61,9 @@ def check_eligibility(project: Project, account: dict) -> str | None:
     upgrades = project.upgrades or []
     if "pf_only" in upgrades and not account.get("preferred_freelancer"):
         return "Preferred Freelancers only"
+    # An unlisted project takes bids from Preferred Freelancers only (UNLISTED_NOT_PREFERRED).
+    if "nonpublic" in upgrades and not account.get("preferred_freelancer"):
+        return "unlisted: Preferred Freelancers only"
     if "kyc_required" in upgrades and not account.get("identity_verified"):
         return "identity verification required"
     return None

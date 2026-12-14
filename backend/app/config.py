@@ -16,6 +16,10 @@ class Env(BaseSettings):
     embedded_scheduler: bool = True
     # Set by Render on every service. Used to keep a free instance from spinning down, which would stop polling.
     render_external_url: str = ""
+    render: str = ""  # Render sets RENDER=true on every service
+    # "live" sends email, "dry_run" does not. Blank: live on Render, a dry run anywhere else, because a backend on
+    # a laptop shares the live database. In a dry run nothing is sent and nothing that sends is started.
+    mail_mode: str = ""
 
     freelancer_token: str = ""
     freelancer_base_url: str = "https://www.freelancer.com/api"
@@ -85,6 +89,10 @@ class Env(BaseSettings):
         """GEMINI_API_KEY, then GEMINI_API_KEY_2 to _5, without blanks or repeats."""
         keys = (self.gemini_api_key, self.gemini_api_key_2, self.gemini_api_key_3, self.gemini_api_key_4, self.gemini_api_key_5)
         return list(dict.fromkeys(k.strip() for k in keys if k.strip()))
+
+    @property
+    def mail_live(self) -> bool:
+        return self.mail_mode == "live" if self.mail_mode else bool(self.render)
 
     @property
     def cors_origin_list(self) -> list[str]:

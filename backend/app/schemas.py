@@ -75,6 +75,20 @@ class AppSettings(BaseModel):
     proposal_min_chars: int = Field(100, ge=1)
     proposal_max_chars: int = Field(1500, ge=100)
 
+    # AI calls a day for everything other than bidding, so the free AI quota stays for bids. Bidding has no limit.
+    ai_limit_outreach: int = Field(60, ge=0, le=1000)
+    ai_limit_replies: int = Field(30, ge=0, le=1000)
+    ai_limit_jobs: int = Field(20, ge=0, le=1000)
+    ai_limit_linkedin: int = Field(6, ge=0, le=1000)
+
+    def ai_limits(self) -> dict[str, int]:
+        return {
+            "outreach": self.ai_limit_outreach,
+            "replies": self.ai_limit_replies,
+            "jobs": self.ai_limit_jobs,
+            "linkedin": self.ai_limit_linkedin,
+        }
+
 
 class LoginIn(BaseModel):
     email: str
