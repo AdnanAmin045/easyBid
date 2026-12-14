@@ -53,9 +53,14 @@ async def test_preferred_only_and_kyc_projects_are_skipped_unless_the_account_qu
     fake_freelancer.projects = [
         raw_project(1, upgrades={"pf_only": True}),
         raw_project(2, is_seller_kyc_required=True),
+        raw_project(5, upgrades={"nonpublic": True}),
     ]
     await run_cycle(sv)
-    assert await reasons(sv) == {1: "Preferred Freelancers only", 2: "identity verification required"}
+    assert await reasons(sv) == {
+        1: "Preferred Freelancers only",
+        2: "identity verification required",
+        5: "unlisted: Preferred Freelancers only",
+    }
     assert sv.llm.proposal_calls == 0
 
     # The same kinds of project go through once the account qualifies.
@@ -66,7 +71,7 @@ async def test_preferred_only_and_kyc_projects_are_skipped_unless_the_account_qu
         raw_project(4, is_seller_kyc_required=True),
     ]
     await run_cycle(sv)
-    assert {k: v for k, v in (await statuses(sv)).items() if k > 2} == {3: "proposed", 4: "proposed"}
+    assert {k: v for k, v in (await statuses(sv)).items() if k in (3, 4)} == {3: "proposed", 4: "proposed"}
 
 
 async def test_a_balance_refusal_is_about_that_project_only(sv, fake_freelancer):
