@@ -542,8 +542,7 @@ async def _deliver_followup(js, session: AsyncSession, campaign: Campaign, recip
             settle(f"Follow-up {step + 1}: {text}", skip=True)  # it may have gone, so it is not repeated
         elif code == 401 or (code == 400 and ("revoked" in text or "expired" in text)):
             settle()
-            running = list(await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING)))
-            await _pause(session, running, _revoked_reason(account, text), js.notify)
+            await _pause(session, await _campaigns_of_mailbox(session, account, campaign.id), _revoked_reason(account, text), js.notify)
         elif code == 429 or (code == 403 and any(w in text.lower() for w in ("rate", "quota", "limit"))):
             settle()
             await _pause(session, [campaign.id], _limited_reason(account, text), js.notify)
@@ -708,8 +707,20 @@ def _limited_reason(account: GmailAccount, text: str) -> str:
 
 def _revoked_reason(account: GmailAccount, text: str) -> str:
     if account.kind == "smtp":
-        return f"{text} Fix the mailbox in Email settings, then resume."
-    return "Gmail access was revoked. Connect Gmail again, then resume."
+        return f"{account.email}: {text} Fix the mailbox in Email settings, then resume."
+    return f"Gmail access for {account.email} was revoked. Connect it again, then resume."
+
+
+async def _campaigns_of_mailbox(session: AsyncSession, account: GmailAccount, campaign_id: int) -> list[int]:
+    """Running campaigns that send from this mailbox (a Gmail and its "send as" aliases share one login), with the
+    campaign that hit the error. Campaigns on other mailboxes carry on: their login is fine."""
+    ids = await accounts.family(session, account.id)
+    default = await accounts.default_account(session)
+    uses = Campaign.gmail_account_id.in_(ids)
+    if default is not None and default.id in ids:
+        uses = or_(uses, Campaign.gmail_account_id.is_(None))  # no Gmail chosen: they send from the default one
+    running = await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING, uses))
+    return sorted({*running, campaign_id})
 
 
 async def _handle_send_error(
@@ -724,8 +735,7 @@ async def _handle_send_error(
         return
     if code == 401 or (code == 400 and ("revoked" in text or "expired" in text)):
         recipient.status, recipient.attempts = RecipientStatus.PENDING, recipient.attempts - 1
-        running = list(await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING)))
-        await _pause(session, running, _revoked_reason(account, text), js.notify)
+        await _pause(session, await _campaigns_of_mailbox(session, account, campaign.id), _revoked_reason(account, text), js.notify)
         return
     if code == 429 or (code == 403 and any(w in text.lower() for w in ("rate", "quota", "limit"))):
         recipient.status, recipient.attempts, recipient.error = RecipientStatus.PENDING, recipient.attempts - 1, text

@@ -214,6 +214,7 @@ class RecipientOut(BaseModel):
     last_contact_at: datetime | None
     followups_sent: int
     followup_bodies: list[str] = []
+    gmail_account_id: int | None = None  # the mailbox the first email went from; follow-ups and replies use it too
     gmail_thread_id: str | None
     created_at: datetime
 

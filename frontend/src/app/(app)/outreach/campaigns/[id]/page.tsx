@@ -21,6 +21,7 @@ import {
   type CampaignCheck,
   type CampaignInput,
   type EmailPreview,
+  type GmailStatus,
   type ImportResult,
   type OutreachRecipient,
 } from "@/lib/api";
@@ -153,6 +154,7 @@ function Import({ campaign, onDone }: { campaign: Campaign; onDone: () => void }
 }
 
 function RecipientPanel({ campaign, recipient, onChanged }: { campaign: Campaign; recipient: OutreachRecipient; onChanged: () => void }) {
+  const gmail = useApi<GmailStatus>(recipient.sent_at ? "/jobs/gmail" : null);
   const editable = ["pending", "failed", "skipped"].includes(recipient.status);
   const original = {
     email: recipient.email,
@@ -225,6 +227,17 @@ function RecipientPanel({ campaign, recipient, onChanged }: { campaign: Campaign
           </div>
         )}
         {recipient.error && <p className="mt-2 text-xs text-red-700">{recipient.error}</p>}
+        {recipient.sent_at && gmail.data && (
+          <p className="mt-2 text-xs text-stone-500">
+            {(() => {
+              const from = gmail.data.accounts.find((a) => a.id === recipient.gmail_account_id);
+              // Follow-ups and replies only ever go from the mailbox the first email went from.
+              return from
+                ? `Sent from ${from.email}. Its follow-ups and replies go from this address too.`
+                : "Sent from a mailbox that is no longer connected, so no follow-ups go to this person.";
+            })()}
+          </p>
+        )}
         {recipient.gmail_thread_id && (
           <a href={gmailThreadUrl(recipient.gmail_thread_id)} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm font-medium text-brand-700 hover:underline">
             Open the thread in Gmail

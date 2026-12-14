@@ -572,6 +572,7 @@ export interface OutreachRecipient {
 
 export type LeadStage = "new" | "interested" | "meeting" | "proposal" | "won" | "lost";
 
+  gmail_account_id: number | null;
 export interface Lead {
   id: number;
   campaign_id: number;

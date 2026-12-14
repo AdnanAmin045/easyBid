@@ -40,6 +40,7 @@ class OutreachGoogle(FakeGoogle):
         super().__init__()
         self.threads: dict[str, list[dict]] = {}
         self.send_error: tuple[int, str] | None = None
+        self.send_error_token: str | None = None  # set: only sends with this access token fail
         self.drop_connection = False
         self.thread_reads = 0
 
@@ -52,7 +53,8 @@ class OutreachGoogle(FakeGoogle):
         if url.endswith("/messages/send"):
             if self.drop_connection:
                 raise httpx.ReadTimeout("timed out")
-            if self.send_error:
+            token = request.headers.get("authorization", "").removeprefix("Bearer ")
+            if self.send_error and self.send_error_token in (None, token):
                 status, message = self.send_error
                 return httpx.Response(status, json={"error": {"message": message}})
         return super().handler(request)
