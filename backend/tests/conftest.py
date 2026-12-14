@@ -98,6 +98,9 @@ class FakeFreelancer:
             self.self_calls += 1
             return self._ok(self.account)
         if path.endswith("/projects/active/"):
+            if request.url.params.get("upgrade_details") != "true":
+                # Like Freelancer: without upgrade_details, pf_only is not reported.
+                return self._ok({"projects": [{**p, "upgrades": {k: v for k, v in (p.get("upgrades") or {}).items() if k != "pf_only"}} for p in self.projects]})
             return self._ok({"projects": self.projects})
         if path.endswith("/bids/") and request.method == "POST":
             if self.bid_error:

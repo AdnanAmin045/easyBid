@@ -80,6 +80,8 @@ class FreelancerClient:
             "limit": limit,
             "full_description": "true",
             "job_details": "true",
+            # Without it Freelancer leaves out "pf_only" (Preferred Freelancers only), and the check before the AI misses it.
+            "upgrade_details": "true",
             "user_details": "true",
             "user_status": "true",
             "user_employer_reputation": "true",
@@ -111,6 +113,7 @@ class FreelancerClient:
                     "limit": limit,
                     "full_description": "true",
                     "job_details": "true",
+                    "upgrade_details": "true",
                     "user_details": "true",
                     "user_status": "true",
                     "user_employer_reputation": "true",
