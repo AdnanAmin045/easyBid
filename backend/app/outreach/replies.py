@@ -30,7 +30,7 @@ from app.outreach import engine, leads
 from app.outreach.models import Campaign, OutreachReply, Recipient, RecipientStatus, ReplyStatus, Suppression
 from app.outreach.schemas import OutreachSettings
 from app.services import store
-from app.services.llm import EMAIL, PHONE, PLACEHOLDER, LLMError, clean_proposal
+from app.services.llm import EMAIL, PHONE, PLACEHOLDER, AILimitReached, LLMError, clean_proposal
 
 logger = logging.getLogger("easybid")
 
@@ -463,13 +463,13 @@ def reply_subject(subject: str, fallback: str = "") -> str:
 
 async def _write(llm, model: str, context: str) -> Decision:
     """One decision from the AI. A draft that breaks the rules (a placeholder, too long) gets one more try."""
-    decision = parse_decision(await llm.complete(model=model, system=SYSTEM + "\n\n" + DATA_GUARD, user=context, schema=DECISION_SCHEMA))
+    decision = parse_decision(await llm.complete(model=model, system=SYSTEM + "\n\n" + DATA_GUARD, user=context, schema=DECISION_SCHEMA, purpose="replies"))
     if decision.intent in STOP_INTENTS or decision.intent == "out_of_office":
         return decision
     problem = reply_problem(decision.body) if decision.body else None
     if problem:
         retry = f"{context}\n\nYour last reply was rejected because it is {problem}. Write the whole answer again so it meets the rules."
-        again = parse_decision(await llm.complete(model=model, system=SYSTEM + "\n\n" + DATA_GUARD, user=retry, schema=DECISION_SCHEMA))
+        again = parse_decision(await llm.complete(model=model, system=SYSTEM + "\n\n" + DATA_GUARD, user=retry, schema=DECISION_SCHEMA, purpose="replies"))
         if again.body and not reply_problem(again.body):
             return again
         decision.body = ""  # no usable draft: the sender has to write it
@@ -590,6 +590,11 @@ async def draft_reply(js, reply_id: int, now: datetime | None = None, force: boo
         except LLMError as e:
             if force:
                 raise ReplyError(f"The AI could not write a draft: {e}", 502) from e
+            if isinstance(e, AILimitReached):
+                reply.error = str(e)[:300]  # not a failed try: it waits until the limit starts again
+                reply.retry_at = now + timedelta(hours=1)
+                await session.commit()
+                return reply
             reply.attempts += 1
             reply.error = str(e)[:300]
             if reply.attempts >= MAX_DRAFT_ATTEMPTS:
@@ -835,12 +840,12 @@ async def send_due(js, s: OutreachSettings, now: datetime) -> int:
 async def tick(js, now: datetime) -> None:
     async with js.sessions() as session:
         s = await engine.outreach_settings(session)
+        stopped = await engine.sending_stopped(session)
     if s.reply_mode == "off":
         return
     for step in (lambda: scan(js, now), lambda: draft_pending(js, now)):
         try:
             await step()
-        stopped = await engine.sending_stopped(session)
         except Exception:
             logger.exception("The reply assistant hit an error")
     if s.reply_mode == "auto_safe" and not stopped:

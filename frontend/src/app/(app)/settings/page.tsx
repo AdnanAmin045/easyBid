@@ -599,6 +599,19 @@ function SettingsForm({ initial }: { initial: Settings }) {
         </div>
       </Card>
 
+      <Card title="AI calls a day">
+        <p className="mb-4 text-sm text-stone-500">
+          Bidding shares the same free AI quota, so the other features stop for the day at these limits. Bidding has no limit.
+          They start again at midnight UTC.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="Outreach emails">{num("ai_limit_outreach", { min: 0, max: 1000 })}</Field>
+          <Field label="Reply drafts">{num("ai_limit_replies", { min: 0, max: 1000 })}</Field>
+          <Field label="Jobs">{num("ai_limit_jobs", { min: 0, max: 1000 })}</Field>
+          <Field label="LinkedIn">{num("ai_limit_linkedin", { min: 0, max: 1000 })}</Field>
+        </div>
+      </Card>
+
       <div className="sticky bottom-0 -mx-4 flex items-center gap-3 border-t border-stone-200 bg-white/95 px-4 py-3 md:-mx-8 md:px-8">
         <Button variant="primary" loading={busy} onClick={save}>
           {busy ? "Saving…" : "Save settings"}

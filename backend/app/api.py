@@ -80,6 +80,8 @@ async def stats(session: AsyncSession = Depends(get_session), sv: Services = Dep
         "mode": s.mode,
         "skills_selected": len(s.skill_ids),
         "ai_problem": sv.llm.problem(s),
+        "ai_used": sv.llm.usage()["used"],
+        "ai_limits": s.ai_limits(),
         "proposal_prompt_active": await pipeline.active_prompt(session, "proposal") is not None,
         "last_cycle": runtime.get("last_cycle"),
         "account": {k: v for k, v in account.items() if k != "skills"},

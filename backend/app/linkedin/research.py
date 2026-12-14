@@ -179,7 +179,7 @@ async def gather(llm: LLM, s: LinkedInSettings, day: date) -> Research:
     sources: list[dict] = []
     try:
         system, user = search_prompt(fields[:6], day)
-        text, pages = await llm.search(model=s.model, system=system, user=user)
+        text, pages = await llm.search(model=s.model, system=system, user=user, purpose="linkedin")
         found = parse_search(text) or [ln for ln in text.splitlines() if ln.strip()][:12]
         sources = [p for p in pages if p.get("url")][:12]
     except LLMError as e:

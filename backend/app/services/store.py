@@ -17,6 +17,7 @@ SETTINGS = "settings"
 ACCOUNT = "account"
 RUNTIME = "runtime"
 RESTRICTIONS = "restrictions"
+AI_USAGE = "ai_usage"  # {"day": "2026-12-14", "used": {"outreach": 12, ...}}: AI calls today per purpose
 
 
 # Settings the loops read many times a minute but people change rarely. Each read is sent from the database, and that
@@ -75,6 +76,23 @@ async def get_settings(session: AsyncSession) -> AppSettings:
 
 async def save_settings(session: AsyncSession, settings: AppSettings) -> None:
     await set_config(session, SETTINGS, settings.model_dump())
+
+
+async def sync_ai_usage(session: AsyncSession, llm, saved: dict | None) -> dict:
+    """Give the AI client today's limits from Settings, and save its counts when they changed.
+
+    `saved` is what this process last saved (None at start, when the saved counts are read back instead),
+    so a restart does not reset them. Returns what is saved now.
+    """
+    llm.limits = (await get_settings(session)).ai_limits()
+    if saved is None:
+        llm.restore(await get_config(session, AI_USAGE))
+        return llm.usage()
+    usage = llm.usage()
+    if usage != saved:
+        await set_config(session, AI_USAGE, usage)
+        await session.commit()
+    return usage
 
 
 def log_event(session: AsyncSession, event: str, message: str, level: str = "info", project_id: int | None = None):

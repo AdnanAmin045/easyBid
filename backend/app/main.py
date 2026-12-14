@@ -23,6 +23,7 @@ from app.db import SessionLocal
 from app.services.freelancer import FreelancerClient
 from app.services.llm import LLM
 from app.services.notifier import Notifier
+from app.services import store
 from app.services.pipeline import Services, tick
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -64,8 +65,11 @@ async def scheduler_loop(sv: Services, standby: bool) -> None:
 async def outreach_loop(js: jobs_api.JobServices) -> None:
     """Sends campaign emails. Safe next to another instance: every claim is a compare-and-set in the database."""
     failures = 0
+    ai_saved: dict | None = None  # the AI counts this process last saved
     while True:
         try:
+            async with js.sessions() as session:
+                ai_saved = await store.sync_ai_usage(session, js.llm, ai_saved)
             await outreach_engine.tick(js)
             await job_followups.tick(js)
             failures = 0

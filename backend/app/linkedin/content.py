@@ -186,7 +186,7 @@ async def propose(llm: LLM, c: Context, count: int) -> list[Idea]:
     if c.brief.strip():
         return [Idea(topic=c.brief.strip()[:300], angle="", why_now="the owner's own idea", pillar=c.pillar[0])]
     raw = await llm.complete(
-        model=c.s.model, system=plan_system(c), user=f"{context_block(c)}\n\nPropose {count} ideas.", schema=PLAN_SCHEMA, fallbacks=c.s.fallback_models
+        model=c.s.model, system=plan_system(c), user=f"{context_block(c)}\n\nPropose {count} ideas.", schema=PLAN_SCHEMA, fallbacks=c.s.fallback_models, purpose="linkedin"
     )
     try:
         ideas = [Idea(**{k: str(v)[:400] for k, v in i.items() if k in Idea.model_fields}) for i in json.loads(raw)["ideas"]]
@@ -235,7 +235,7 @@ async def write(llm: LLM, c: Context, idea: Idea) -> Generated:
     problem: str | None = None
     for _ in range(3):
         prompt = user if problem is None else f"{user}\n\nYour previous draft was rejected: {problem}. Write the whole post again and fix that."
-        raw = await llm.complete(model=c.s.model, system=system, user=prompt, schema=POST_SCHEMA, fallbacks=c.s.fallback_models)
+        raw = await llm.complete(model=c.s.model, system=system, user=prompt, schema=POST_SCHEMA, fallbacks=c.s.fallback_models, purpose="linkedin")
         try:
             data = json.loads(raw)
             text = checks.clean_post(str(data["post"]))

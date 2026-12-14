@@ -222,6 +222,23 @@ export default function DashboardPage() {
           )}
         </Card>
 
+        <Card title="AI used today">
+          <ul className="space-y-2 text-sm">
+            {Object.entries(stats.ai_limits).map(([purpose, limit]) => (
+              <li key={purpose} className="flex items-center justify-between">
+                <span className="capitalize text-stone-600">{purpose}</span>
+                <span className={`font-medium ${(stats.ai_used[purpose] ?? 0) >= limit ? "text-red-700" : "text-stone-800"}`}>
+                  {stats.ai_used[purpose] ?? 0} / {limit}
+                </span>
+              </li>
+            ))}
+            <li className="flex items-center justify-between">
+              <span className="text-stone-600">Bidding</span>
+              <span className="text-stone-500">no limit</span>
+            </li>
+          </ul>
+        </Card>
+
         <Card title="Proposal prompt results" className="lg:col-span-2">
           {stats.prompts.length === 0 ? (
             <p className="text-sm text-stone-500">Appears once bids have been sent.</p>

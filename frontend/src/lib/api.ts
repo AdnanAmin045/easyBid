@@ -130,6 +130,10 @@ export interface Settings {
   proposal_fallback_models: string[];
   proposal_min_chars: number;
   proposal_max_chars: number;
+  ai_limit_outreach: number;
+  ai_limit_replies: number;
+  ai_limit_jobs: number;
+  ai_limit_linkedin: number;
 }
 
 export interface Proposal {
@@ -255,6 +259,8 @@ export interface Stats {
   proposals: Record<string, number>;
   sent_today: number;
   daily_bid_cap: number;
+  ai_used: Record<string, number>;
+  ai_limits: Record<string, number>;
   awarded: number;
   prompts: { version: number; is_active: boolean; sent: number; awarded: number }[];
 }
@@ -566,13 +572,13 @@ export interface OutreachRecipient {
   last_contact_at: string | null;
   followups_sent: number;
   followup_bodies: string[];
+  gmail_account_id: number | null;
   gmail_thread_id: string | null;
   created_at: string;
 }
 
 export type LeadStage = "new" | "interested" | "meeting" | "proposal" | "won" | "lost";
 
-  gmail_account_id: number | null;
 export interface Lead {
   id: number;
   campaign_id: number;

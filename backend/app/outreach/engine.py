@@ -25,7 +25,7 @@ from app.outreach import leads, render, verify, writer
 from app.outreach.models import Campaign, CampaignStatus, Recipient, RecipientStatus, Suppression
 from app.outreach.schemas import OutreachSettings
 from app.services import store
-from app.services.llm import LLMError
+from app.services.llm import AILimitReached, LLMError
 
 logger = logging.getLogger("easybid")
 
@@ -804,6 +804,8 @@ async def generate_ahead(js, now: datetime) -> None:
         try:
             subject, body = await writer.write_for_recipient(js.llm, s.model, brief, ctx, jobs.sender_name)
             error = None
+        except AILimitReached:
+            break  # the rest wait, untouched, until the limit starts again
         except LLMError as e:
             subject = body = ""
             error = f"The AI could not write this email: {e}"
@@ -979,10 +981,10 @@ async def tick(js, now: datetime | None = None) -> int:
     await recover_stuck(js, now)
     async with js.sessions() as session:
         running = list(await session.scalars(select(Campaign.id).where(Campaign.status == CampaignStatus.RUNNING).order_by(Campaign.id)))
-    sent = 0
-    busy: set[int] = set()  # Gmail accounts that already sent this pass; the gap between two emails forbids a second
         if await sending_stopped(session):
             running = []  # nothing goes out; reply checks below carry on
+    sent = 0
+    busy: set[int] = set()  # Gmail accounts that already sent this pass; the gap between two emails forbids a second
     for campaign_id in running:
         async with js.sessions() as session:
             campaign = await session.get(Campaign, campaign_id)

@@ -48,7 +48,7 @@ class FakeWriter:
         self.search_error: LLMError | None = None
         self.idea = {"topic": "Next.js 17 changes caching again", "angle": "What to check before upgrading", "why_now": "Next.js release notes, Vercel blog", "pillar": "Industry shift"}
 
-    async def search(self, *, model, system, user):
+    async def search(self, *, model, system, user, purpose):
         self.searches += 1
         if self.search_error:
             raise self.search_error
@@ -58,7 +58,7 @@ class FakeWriter:
             [{"title": "vercel.com", "url": "https://vercel.com/blog/next-17"}],
         )
 
-    async def complete(self, *, model, system, user, schema=None, fallbacks=()):
+    async def complete(self, *, model, system, user, purpose, schema=None, fallbacks=()):
         if schema and "ideas" in schema["properties"]:
             self.plan_prompts.append(user)
             self.plan_systems.append(system)

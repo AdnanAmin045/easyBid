@@ -69,7 +69,7 @@ class OutreachLLM:
     def model_problem(self, model):
         return None
 
-    async def complete(self, *, model, system, user, schema=None):
+    async def complete(self, *, model, system, user, purpose, schema=None):
         self.calls.append({"system": system, "user": user})
         if self.fail:
             raise LLMError("quota exceeded")

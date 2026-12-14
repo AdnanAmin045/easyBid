@@ -101,7 +101,7 @@ async def write_email(
     subject = body = ""
     problem = None
     for _ in range(2):
-        raw = await llm.complete(model=s.model, system=system, user=user, schema=EMAIL_SCHEMA)
+        raw = await llm.complete(model=s.model, system=system, user=user, schema=EMAIL_SCHEMA, purpose="jobs")
         try:
             data = json.loads(raw)
             subject = " ".join(str(data["subject"]).split())[:300]

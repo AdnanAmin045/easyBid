@@ -51,6 +51,9 @@ class FakeLLM:
     def problem(self, s):
         return None
 
+    def usage(self):
+        return {"day": "", "used": {}}
+
     def __init__(self):
         self.apply = True
         self.text = "I have built this exact kind of API before and can start today. " * 3
